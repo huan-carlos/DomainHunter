@@ -26,6 +26,7 @@ import {
   type NotificationSettingsRepository,
   type PhaseFrequency,
   type ScheduledJobRepository,
+  type WatchPriority,
 } from "@domainhunter/domain-core";
 import type { IsavailProvider, RdapProvider, WhoisProvider } from "@domainhunter/providers";
 import type { MonitoringPhase } from "@domainhunter/domain-core";
@@ -77,9 +78,17 @@ export function normalizeDomain(input: string): string {
   return normalizeBrDomain(input);
 }
 
+export interface RegisterOptions {
+  /** Initial priority (default LOW). */
+  priority?: WatchPriority;
+  /** Initial monitoring state (default ACTIVE). */
+  monitoringState?: "ACTIVE" | "PAUSED";
+}
+
 export async function registerDomain(
   domainInput: string,
   deps: RegistrationDeps,
+  options: RegisterOptions = {},
 ): Promise<RegisterResult> {
   const clock = deps.clock ?? (() => new Date().toISOString());
   const domain = normalizeDomain(domainInput);
@@ -94,8 +103,8 @@ export async function registerDomain(
     domain,
     userId: null,
     status: "UNKNOWN",
-    priority: "LOW",
-    monitoringState: "ACTIVE",
+    priority: options.priority ?? "LOW",
+    monitoringState: options.monitoringState ?? "ACTIVE",
     nextCheckAt: createdAt,
     phase: "A",
   });
@@ -109,7 +118,7 @@ export async function registerDomain(
     previousValue: null,
     newValue: domain,
     evidenceJson: JSON.stringify({ action: "register", domain }),
-    priority: "LOW",
+    priority: options.priority ?? "LOW",
   });
 
   const job = deps.jobs.create({

@@ -1,0 +1,109 @@
+/**
+ * Batch registration (`POST /domains/batch`, `POST /domains/import`).
+ *
+ * Reuses the single-domain flow (`registerDomain`: normalization, `.br`
+ * validation, duplicate detection and initial check) item by item. Items are
+ * processed through a small worker pool (sequential by default) so a batch of
+ * 200 never fires 200 simultaneous WHOIS/RDAP/ISAVAIL lookups. One bad item
+ * never prevents the others.
+ */
+import type { WatchPriority } from "@domainhunter/domain-core";
+import { BrDomainError, normalizeBrDomain } from "../domain/br-domain.ts";
+import type { RegisterOptions, RegisterResult } from "./registration.ts";
+
+export const MAX_BATCH_SIZE = 200;
+
+export interface BatchItemInput {
+  domain: string;
+  priority?: WatchPriority;
+  monitoringState?: "ACTIVE" | "PAUSED";
+  /** Source line (CSV imports). */
+  line?: number;
+}
+
+export interface BatchItemResult {
+  domain: string;
+  status: "created" | "duplicate" | "invalid";
+  id?: string;
+  error?: string;
+  line?: number;
+}
+
+export interface BatchDeps {
+  register: (domain: string, options: RegisterOptions) => Promise<RegisterResult>;
+  /** Max simultaneous registrations (initial checks). Defaults to 1. */
+  concurrency?: number;
+}
+
+export async function registerBatch(
+  items: readonly BatchItemInput[],
+  deps: BatchDeps,
+): Promise<BatchItemResult[]> {
+  const results: BatchItemResult[] = new Array(items.length);
+  const seen = new Map<string, number>();
+  const queue: number[] = [];
+  const normalizedAt: string[] = [];
+
+  items.forEach((item, index) => {
+    const base = item.line != null ? { line: item.line } : {};
+    let normalized: string;
+    try {
+      normalized = normalizeBrDomain(item.domain);
+    } catch (error) {
+      const message = error instanceof BrDomainError ? error.message : "domínio inválido";
+      results[index] = { domain: item.domain, status: "invalid", error: message, ...base };
+      return;
+    }
+    const first = seen.get(normalized);
+    if (first != null) {
+      // Repeated inside the same request: the first occurrence wins.
+      results[index] = { domain: normalized, status: "duplicate", ...base };
+      return;
+    }
+    seen.set(normalized, index);
+    normalizedAt[index] = normalized;
+    queue.push(index);
+  });
+
+  let cursor = 0;
+  const worker = async (): Promise<void> => {
+    while (cursor < queue.length) {
+      const index = queue[cursor++]!;
+      const item = items[index]!;
+      const domain = normalizedAt[index]!;
+      const base = item.line != null ? { line: item.line } : {};
+      const options: RegisterOptions = {
+        ...(item.priority != null ? { priority: item.priority } : {}),
+        ...(item.monitoringState != null ? { monitoringState: item.monitoringState } : {}),
+      };
+      try {
+        const outcome = await deps.register(domain, options);
+        results[index] =
+          outcome.kind === "created"
+            ? { domain, status: "created", id: outcome.watch.id, ...base }
+            : { domain, status: "duplicate", id: outcome.watch.id, ...base };
+      } catch (error) {
+        results[index] = {
+          domain,
+          status: "invalid",
+          error: error instanceof Error ? error.message : String(error),
+          ...base,
+        };
+      }
+    }
+  };
+
+  const size = Math.max(1, Math.min(deps.concurrency ?? 1, queue.length || 1));
+  await Promise.all(Array.from({ length: size }, () => worker()));
+
+  // Duplicates repeated inside the request point at the first occurrence's id.
+  items.forEach((_item, index) => {
+    const r = results[index]!;
+    if (r.status === "duplicate" && r.id == null) {
+      const first = seen.get(r.domain);
+      const firstResult = first != null ? results[first] : undefined;
+      if (firstResult?.id != null) r.id = firstResult.id;
+    }
+  });
+  return results;
+}
