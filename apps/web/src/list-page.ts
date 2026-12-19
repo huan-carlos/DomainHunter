@@ -67,6 +67,7 @@ function renderTableHead(filters: DashboardFilters, actionBase: string): string 
       dir: nextDir,
     });
     if (filters.query !== "") params.set("q", filters.query);
+    for (const tag of filters.tags) params.append("tag", tag);
     const href = `${actionBase}/domains?${params.toString()}`;
     const arrow = isActive
       ? ` <span class="sort-arrow" aria-hidden="true">${filters.sort.dir === "asc" ? "▲" : "▼"}</span>`
@@ -83,7 +84,20 @@ function renderTableHead(filters: DashboardFilters, actionBase: string): string 
 function renderFilterBar(
   filters: DashboardFilters,
   actionBase: string,
+  allTags: string[],
 ): string {
+  const activeTag = filters.tags[0] ?? "";
+  const tagOptions = [
+    `<option value=""${selectedOption(activeTag, "")}>Todas</option>`,
+    ...allTags.map(
+      (tag) => `<option value="${escapeHtml(tag)}"${selectedOption(activeTag, tag)}>${escapeHtml(tag)}</option>`,
+    ),
+  ].join("");
+  // Extra required tags (beyond the first) survive a form submit as hidden fields.
+  const extraTags = filters.tags
+    .slice(1)
+    .map((tag) => `<input type="hidden" name="tag" value="${escapeHtml(tag)}" />`)
+    .join("");
   const statusOptions = STATUS_FILTERS.map(
     (option) =>
       `<option value="${option.key}"${selectedOption(filters.status, option.key)}>${escapeHtml(option.label)}</option>`,
@@ -96,7 +110,7 @@ function renderFilterBar(
   return `<form class="filters" method="get" action="${escapeHtml(actionBase)}/domains">
     <label class="filter">
       <span class="filter__label">Buscar</span>
-      <input type="search" name="q" value="${escapeHtml(filters.query)}" placeholder="Nome do domínio" data-testid="filter-query" />
+      <input type="search" name="q" value="${escapeHtml(filters.query)}" placeholder="Domínio ou nota" data-testid="filter-query" />
     </label>
     <label class="filter">
       <span class="filter__label">Estado</span>
@@ -106,12 +120,27 @@ function renderFilterBar(
       <span class="filter__label">Prioridade</span>
       <select name="priority" data-testid="filter-priority">${priorityOptions}</select>
     </label>
+    <label class="filter">
+      <span class="filter__label">Tag</span>
+      <select name="tag" data-testid="filter-tag">${tagOptions}</select>
+    </label>
+    ${extraTags}
     <input type="hidden" name="sort" value="${filters.sort.key}" />
     <input type="hidden" name="dir" value="${filters.sort.dir}" />
-    <input type="hidden" name="q" value="${escapeHtml(filters.query)}" />
     <button type="submit" class="button" data-testid="filter-apply">Aplicar</button>
     <a class="button button--ghost" href="${escapeHtml(actionBase)}/domains">Limpar</a>
   </form>`;
+}
+
+function renderTagChips(tags: readonly string[], actionBase: string): string {
+  if (tags.length === 0) return "";
+  const chips = tags
+    .map(
+      (tag) =>
+        `<a class="tag-chip" href="${escapeHtml(actionBase)}/domains?tag=${encodeURIComponent(tag)}">${escapeHtml(tag)}</a>`,
+    )
+    .join(" ");
+  return `<div class="tag-chips" data-testid="tag-chips">${chips}</div>`;
 }
 
 function renderStatusCell(domain: DomainWatchDto): string {
@@ -137,7 +166,7 @@ function renderTable(
       const id = encodeURIComponent(domain.id);
       const process = releaseWindow(domain);
       return `<tr data-domain="${escapeHtml(domain.domain)}">
-        <td class="domain-cell"><a class="domain" href="${escapeHtml(actionBase)}/domains/${id}">${escapeHtml(domain.domain)}</a></td>
+        <td class="domain-cell"><a class="domain" href="${escapeHtml(actionBase)}/domains/${id}">${escapeHtml(domain.domain)}</a>${renderTagChips(domain.tags, actionBase)}</td>
         <td>${renderStatusCell(domain)}</td>
         <td>${escapeHtml(formatDate(domain.expirationAt))}</td>
         <td>${escapeHtml(process)}</td>
@@ -188,7 +217,7 @@ export function renderListPage(props: ListPageProps): string {
     <a class="button button--ghost" data-testid="export-csv" href="${escapeHtml(actionBase)}/domains/export?format=csv">Exportar CSV</a>
     <a class="button button--ghost" data-testid="export-json" href="${escapeHtml(actionBase)}/domains/export?format=json">Exportar JSON</a>
   </p>
-  ${renderFilterBar(filters, actionBase)}
+  ${renderFilterBar(filters, actionBase, [...new Set(domains.flatMap((d) => d.tags))].sort())}
   <p class="summary" data-testid="summary">${filtered.length} de ${domains.length} domínio(s) monitorados</p>
   ${renderTable(filtered, actionBase, filters)}`;
 

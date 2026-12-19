@@ -36,6 +36,8 @@ function makeWatch(overrides: Partial<DomainWatchDto> = {}): DomainWatchDto {
     availableSince: null,
     checkFailureCount: 0,
     clientVersions: null,
+    tags: [],
+    notes: null,
     ...overrides,
   };
 }
@@ -82,6 +84,7 @@ function makeApi(overrides: Partial<DomainApiClient> = {}): DomainApiClient {
     },
     async requestCheck() {},
     async setMonitoringState() {},
+    async updateDomainDetails() {},
     async deleteDomain() {},
     async listNotifications() {
       return { notifications: [] };
@@ -447,6 +450,71 @@ describe("web app routes", () => {
       );
       assert.equal(status, 400);
       assert.match(body, /monitoringState/);
+    } finally {
+      await close();
+    }
+  });
+
+  it("POST /domains/:id/details sends parsed tags and notes to the API", async () => {
+    const calls: Array<{ id: string; patch: unknown }> = [];
+    const api = makeApi({
+      updateDomainDetails: async (id, patch) => {
+        calls.push({ id, patch });
+      },
+    });
+    const { port, close } = await startApp(api);
+    try {
+      const { status, location } = await postForm(port, "/domains/watch-1/details", {
+        tags: "Cliente, vip;  ",
+        notes: "<script>x</script>",
+      });
+      assert.equal(status, 303);
+      assert.match(location ?? "", /notice=details-saved/);
+      assert.deepEqual(calls, [
+        { id: "watch-1", patch: { tags: ["Cliente", "vip"], notes: "<script>x</script>" } },
+      ]);
+    } finally {
+      await close();
+    }
+  });
+
+  it("POST /domains/:id/details re-renders the page escaped when the API rejects with 400", async () => {
+    const api = makeApi({
+      getDomain: async (id) => makeWatch({ id, notes: "<script>alert(1)</script>", tags: ["<b>x</b>"] }),
+      updateDomainDetails: async () => {
+        throw new ApiError(400, "tag inválida: <script>", "invalid_tags_or_notes");
+      },
+    });
+    const { port, close } = await startApp(api);
+    try {
+      const { status, body } = await postForm(port, "/domains/watch-1/details", { tags: "a b", notes: "" });
+      assert.equal(status, 400);
+      assert.match(body, /tag inválida: &lt;script&gt;/);
+      assert.doesNotMatch(body, /<script>alert\(1\)/);
+      assert.doesNotMatch(body, /<b>x<\/b>/);
+    } finally {
+      await close();
+    }
+  });
+
+  it("GET /domains applies tag and note filters from the URL", async () => {
+    const api = makeApi({
+      listDomains: async () => ({
+        domains: [
+          makeWatch({ id: "1", domain: "a.com.br", tags: ["x"], notes: "<script>n</script>" }),
+          makeWatch({ id: "2", domain: "b.com.br", tags: [] }),
+        ],
+      }),
+    });
+    const { port, close } = await startApp(api);
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/domains?tag=x`);
+      const html = await res.text();
+      assert.match(html, /a\.com\.br/);
+      assert.doesNotMatch(html, /b\.com\.br/);
+      const byNote = await (await fetch(`http://127.0.0.1:${port}/domains?q=script`)).text();
+      assert.match(byNote, /a\.com\.br/);
+      assert.doesNotMatch(byNote, /<script>n/);
     } finally {
       await close();
     }

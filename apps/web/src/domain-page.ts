@@ -179,6 +179,40 @@ function monitoringActions(watch: DomainWatchDto, actionBase: string): string {
     </form>`;
 }
 
+/** Tags and notes: read view plus an edit form (all user text escaped). */
+function detailsCard(watch: DomainWatchDto, actionBase: string): string {
+  const id = encodeURIComponent(watch.id);
+  const chips =
+    watch.tags.length > 0
+      ? `<div class="tag-chips" data-testid="domain-tags">${watch.tags
+          .map(
+            (tag) =>
+              `<a class="tag-chip" href="${escapeHtml(actionBase)}/domains?tag=${encodeURIComponent(tag)}">${escapeHtml(tag)}</a>`,
+          )
+          .join(" ")}</div>`
+      : `<p class="muted">Sem tags.</p>`;
+  const notes =
+    watch.notes != null && watch.notes !== ""
+      ? `<p class="notes-text" data-testid="domain-notes">${escapeHtml(watch.notes)}</p>`
+      : `<p class="muted">Sem notas.</p>`;
+  return `<section class="card">
+    <h2>Tags e notas</h2>
+    ${chips}
+    ${notes}
+    <form method="post" action="${escapeHtml(actionBase)}/domains/${id}/details" class="details-form" data-testid="details-form">
+      <label class="filter">
+        <span class="filter__label">Tags (separadas por vírgula, até 10)</span>
+        <input type="text" name="tags" value="${escapeHtml(watch.tags.join(", "))}" maxlength="400" />
+      </label>
+      <label class="filter">
+        <span class="filter__label">Notas (até 2000 caracteres)</span>
+        <textarea name="notes" rows="4" maxlength="2000">${escapeHtml(watch.notes ?? "")}</textarea>
+      </label>
+      <div><button type="submit" class="button">Salvar tags e notas</button></div>
+    </form>
+  </section>`;
+}
+
 /**
  * Render the full domain detail page.
  */
@@ -195,7 +229,9 @@ export function renderDomainPage(props: DomainPageProps): string {
         ? "Monitoramento retomado."
         : notice === "monitoring-paused"
           ? "Monitoramento pausado."
-          : notice;
+          : notice === "details-saved"
+            ? "Tags e notas salvas."
+            : notice;
 
   const monitoringRows = [
     dataRow(
@@ -288,6 +324,8 @@ export function renderDomainPage(props: DomainPageProps): string {
   </section>
 
   ${watch.releaseStartAt != null || watch.releaseEndAt != null ? `<section class="card"><h2>Processo de liberação</h2><dl class="detail">${releaseRows}</dl></section>` : ""}
+
+  ${detailsCard(watch, actionBase)}
 
   <section class="card">
     <h2>Ações</h2>

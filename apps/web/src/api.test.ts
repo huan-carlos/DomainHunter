@@ -212,3 +212,18 @@ test("exportDomains returns the raw text and maps failures to ApiError", async (
   const bad = createApiClient({ baseUrl: "http://api.test", fetchImpl: async () => new Response("x", { status: 500 }) });
   await assert.rejects(() => bad.exportDomains("csv"), ApiError);
 });
+
+test("updateDomainDetails PATCHes tags and notes", async () => {
+  let body: unknown;
+  const client = createApiClient({
+    baseUrl: "http://api.test",
+    fetchImpl: async (url, init) => {
+      assert.equal(String(url), "http://api.test/domains/w%201");
+      assert.equal(init?.method, "PATCH");
+      body = JSON.parse(String(init?.body));
+      return jsonResponse({ id: "w 1" });
+    },
+  });
+  await client.updateDomainDetails("w 1", { tags: ["a"], notes: null });
+  assert.deepEqual(body, { tags: ["a"], notes: null });
+});

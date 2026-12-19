@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { renderListPage } from "./list-page.ts";
-import { DEFAULT_SORT } from "./domains.ts";
+import { DEFAULT_FILTERS, DEFAULT_SORT } from "./domains.ts";
 import type { DomainWatchDto } from "./api.ts";
 
 function watch(overrides: Partial<DomainWatchDto>): DomainWatchDto {
@@ -28,6 +28,8 @@ function watch(overrides: Partial<DomainWatchDto>): DomainWatchDto {
     availableSince: null,
     checkFailureCount: 0,
     clientVersions: null,
+    tags: [],
+    notes: null,
     ...overrides,
   };
 }
@@ -85,7 +87,7 @@ test("renderListPage applies filters to the visible rows", () => {
   const html = renderListPage({
     domains,
     actionBase: "",
-    filters: { status: "available", priority: "CRITICAL", sort: DEFAULT_SORT, query: "" },
+    filters: { status: "available", priority: "CRITICAL", sort: DEFAULT_SORT, query: "", tags: [] },
   });
   assert.match(html, /disponivel\.com\.br/);
   assert.doesNotMatch(html, /registrado\.com\.br/);
@@ -96,7 +98,7 @@ test("renderListPage shows a friendly empty state", () => {
   const html = renderListPage({
     domains: [],
     actionBase: "",
-    filters: { status: "available", priority: "all", sort: DEFAULT_SORT, query: "" },
+    filters: { status: "available", priority: "all", sort: DEFAULT_SORT, query: "", tags: [] },
   });
   assert.match(html, /Nenhum domínio encontrado com os filtros selecionados/);
   assert.match(html, /0 de 0 domínio\(s\) monitorados/);
@@ -133,6 +135,7 @@ test("renderListPage sort headers preserve the active filters", () => {
       priority: "CRITICAL",
       sort: { key: "expiration", dir: "asc" },
       query: "",
+      tags: [],
     },
   });
   const expirationHead = /href="\/web\/domains\?status=available&amp;priority=CRITICAL&amp;sort=expiration&amp;dir=desc">Expiração/;
@@ -149,6 +152,7 @@ test("renderListPage carries the active sort through the filter form", () => {
       priority: "all",
       sort: { key: "nextCheck", dir: "desc" },
       query: "",
+      tags: [],
     },
   });
   assert.match(html, /<input type="hidden" name="sort" value="nextCheck"/);
@@ -174,9 +178,10 @@ test("renderListPage renders the name search field preserving its value", () => 
       priority: "all",
       sort: DEFAULT_SORT,
       query: "meudominio",
+      tags: [],
     },
   });
-  assert.match(html, /<input type="search" name="q" value="meudominio" placeholder="Nome do domínio" data-testid="filter-query"/);
+  assert.match(html, /<input type="search" name="q" value="meudominio" placeholder="Domínio ou nota" data-testid="filter-query"/);
 });
 
 test("renderListPage filters rows by the name search query", () => {
@@ -192,6 +197,7 @@ test("renderListPage filters rows by the name search query", () => {
       priority: "all",
       sort: DEFAULT_SORT,
       query: "meudominio",
+      tags: [],
     },
   });
   assert.match(html, /meudominio\.com\.br/);
@@ -208,6 +214,7 @@ test("renderListPage sort headers preserve the active search query", () => {
       priority: "all",
       sort: { key: "domain", dir: "asc" },
       query: "meudominio",
+      tags: [],
     },
   });
   assert.match(html, /href="\/web\/domains\?status=all&amp;priority=all&amp;sort=domain&amp;dir=desc&amp;q=meudominio"/);
@@ -223,4 +230,41 @@ test("renderListPage links to import and export", () => {
   assert.match(html, /href="\/app\/domains\/import"/);
   assert.match(html, /href="\/app\/domains\/export\?format=csv"/);
   assert.match(html, /href="\/app\/domains\/export\?format=json"/);
+});
+
+test("renderListPage shows tag chips and a tag filter, escaping user text", () => {
+  const html = renderListPage({
+    domains: [
+      watch({ domain: "a.com.br", tags: ["cliente", "<script>alert(1)</script>"], notes: "<script>alert(2)</script>" }),
+      watch({ domain: "b.com.br", tags: ["outro"] }),
+    ],
+    actionBase: "",
+  });
+  assert.match(html, /class="tag-chip"[^>]*>cliente</);
+  assert.match(html, /data-testid="filter-tag"/);
+  assert.doesNotMatch(html, /<script>alert/);
+  assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
+});
+
+test("renderListPage filters by tag (AND), searches notes and keeps tag in sort links", () => {
+  const domains = [
+    watch({ domain: "a.com.br", tags: ["x", "y"], notes: "falar com Maria" }),
+    watch({ domain: "b.com.br", tags: ["x"] }),
+    watch({ domain: "c.com.br", tags: [] }),
+  ];
+  const byTag = renderListPage({ domains, actionBase: "", filters: { ...DEFAULT_FILTERS, tags: ["x"] } });
+  assert.match(byTag, /a\.com\.br/);
+  assert.match(byTag, /b\.com\.br/);
+  assert.doesNotMatch(byTag, /c\.com\.br/);
+  assert.match(byTag, /tag=x/);
+  const both = renderListPage({ domains, actionBase: "", filters: { ...DEFAULT_FILTERS, tags: ["x", "y"] } });
+  assert.doesNotMatch(both, /b\.com\.br/);
+  const byNote = renderListPage({ domains, actionBase: "", filters: { ...DEFAULT_FILTERS, query: "maria" } });
+  assert.match(byNote, /a\.com\.br/);
+  assert.doesNotMatch(byNote, /b\.com\.br/);
+});
+
+test("renderListPage emits a single q field", () => {
+  const html = renderListPage({ domains: [], actionBase: "", filters: { ...DEFAULT_FILTERS, query: "abc" } });
+  assert.equal(html.match(/name="q"/g)?.length, 1);
 });

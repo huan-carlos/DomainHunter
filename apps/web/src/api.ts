@@ -39,6 +39,8 @@ export interface DomainWatchDto {
   availableSince: string | null;
   checkFailureCount: number;
   clientVersions: Record<string, string> | null;
+  tags: string[];
+  notes: string | null;
 }
 
 /** Wire shape of an audit event, as returned by the API. */
@@ -110,6 +112,8 @@ export interface DomainApiClient {
   registerDomain(domain: string): Promise<RegisterDomainOutcome>;
   requestCheck(id: string): Promise<void>;
   setMonitoringState(id: string, state: "ACTIVE" | "PAUSED"): Promise<void>;
+  /** `PATCH /domains/:id` with tags (replaces the set) and/or notes. */
+  updateDomainDetails(id: string, patch: { tags?: string[]; notes?: string | null }): Promise<void>;
   deleteDomain(id: string): Promise<void>;
   listNotifications(): Promise<{ notifications: NotificationDto[] }>;
   markNotificationRead(id: string): Promise<NotificationDto>;
@@ -245,6 +249,12 @@ export function createApiClient(options: ApiClientOptions): DomainApiClient {
       await request<DomainWatchDto>(`/domains/${encodeURIComponent(id)}`, {
         method: "PATCH",
         body: JSON.stringify({ monitoringState: state }),
+      });
+    },
+    async updateDomainDetails(id: string, patch: { tags?: string[]; notes?: string | null }) {
+      await request<DomainWatchDto>(`/domains/${encodeURIComponent(id)}`, {
+        method: "PATCH",
+        body: JSON.stringify(patch),
       });
     },
     async deleteDomain(id: string) {

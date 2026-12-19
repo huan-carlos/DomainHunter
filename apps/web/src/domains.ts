@@ -22,8 +22,10 @@ export interface DashboardFilters {
   status: StatusFilterKey;
   priority: PriorityFilterKey;
   sort: DashboardSort;
-  /** Substring de busca pelo nome do domínio (case-insensitive). */
+  /** Substring de busca pelo nome do domínio ou pelas notas (case-insensitive). */
   query: string;
+  /** Tags exigidas (AND), normalizadas em minúsculas. */
+  tags: string[];
 }
 
 export const DEFAULT_SORT: DashboardSort = { key: "domain", dir: "asc" };
@@ -33,6 +35,7 @@ export const DEFAULT_FILTERS: DashboardFilters = {
   priority: "all",
   sort: DEFAULT_SORT,
   query: "",
+  tags: [],
 };
 
 const SORT_KEYS: readonly string[] = [
@@ -67,6 +70,14 @@ export function parseFilters(params: URLSearchParams): DashboardFilters {
       dir: isSortDir(sortDir) ? sortDir : DEFAULT_SORT.dir,
     },
     query: params.get("q")?.trim() ?? "",
+    tags: [
+      ...new Set(
+        params
+          .getAll("tag")
+          .map((t) => t.trim().toLowerCase())
+          .filter((t) => t !== ""),
+      ),
+    ],
   };
 }
 
@@ -87,7 +98,14 @@ export function applyFilters(
   const needle = filters.query.toLowerCase();
   return domains.filter((domain) => {
     if (filters.priority !== "all" && domain.priority !== filters.priority) return false;
-    if (needle !== "" && !domain.domain.toLowerCase().includes(needle)) return false;
+    if (
+      needle !== "" &&
+      !domain.domain.toLowerCase().includes(needle) &&
+      !(domain.notes ?? "").toLowerCase().includes(needle)
+    ) {
+      return false;
+    }
+    if (!filters.tags.every((tag) => domain.tags.includes(tag))) return false;
     return allowedStatuses.has(domain.status as WatchStatus);
   });
 }

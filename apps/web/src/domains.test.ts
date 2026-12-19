@@ -33,6 +33,8 @@ function watch(overrides: Partial<DomainWatchDto>): DomainWatchDto {
     availableSince: null,
     checkFailureCount: 0,
     clientVersions: null,
+    tags: [],
+    notes: null,
     ...overrides,
   };
 }
@@ -45,6 +47,7 @@ function filters(
     priority: "all",
     sort: DEFAULT_SORT,
     query: "",
+    tags: [],
     ...overrides,
   };
 }
@@ -58,6 +61,7 @@ test("parseFilters applies status, priority, sort and search query params", () =
     priority: "CRITICAL",
     sort: { key: "expiration", dir: "desc" },
     query: "meudominio",
+    tags: [],
   });
 });
 
@@ -70,6 +74,7 @@ test("parseFilters falls back to defaults for unknown values", () => {
     priority: "all",
     sort: DEFAULT_SORT,
     query: "",
+    tags: [],
   });
 });
 
@@ -235,4 +240,10 @@ test("applyFilters with an empty query does not filter by name", () => {
   ];
   const result = applyFilters(domains, filters({ query: "" }));
   assert.equal(result.length, 2);
+});
+
+test("parseFilters reads repeatable tag params, normalized and deduplicated", () => {
+  const f = parseFilters(new URLSearchParams("tag=Cliente&tag=vip&tag=cliente&tag="));
+  assert.deepEqual(f.tags, ["cliente", "vip"]);
+  assert.deepEqual(parseFilters(new URLSearchParams("")).tags, []);
 });

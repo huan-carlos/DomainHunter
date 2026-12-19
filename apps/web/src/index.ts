@@ -555,6 +555,40 @@ export function createWebApp(options: WebAppOptions): WebApp {
           return;
         }
 
+        const detailsMatch = path.match(/^\/domains\/([^/]+)\/details$/);
+        if (detailsMatch && method === "POST") {
+          const id = decodeURIComponent(detailsMatch[1] ?? "");
+          const form = await readFormBody(req);
+          const tags = (form["tags"] ?? "")
+            .split(/[,;\n]/)
+            .map((t) => t.trim())
+            .filter((t) => t !== "");
+          try {
+            await options.api.updateDomainDetails(id, { tags, notes: form["notes"] ?? "" });
+          } catch (error) {
+            if (error instanceof ApiError && error.status === 400) {
+              sendHtml(
+                res,
+                400,
+                renderDomainPage({
+                  watch: await options.api.getDomain(id),
+                  events: await options.api.getTimeline(id),
+                  actionBase,
+                  registrarUrl,
+                  error: error.message,
+                }),
+              );
+              return;
+            }
+            throw error;
+          }
+          redirect(
+            res,
+            `${actionBase}/domains/${encodeURIComponent(id)}?notice=details-saved`,
+          );
+          return;
+        }
+
         const deleteMatch = path.match(/^\/domains\/([^/]+)\/delete$/);
         if (deleteMatch && method === "POST") {
           const id = decodeURIComponent(deleteMatch[1] ?? "");

@@ -397,6 +397,34 @@ h1 {
 .priority--medium { color: var(--blue); }
 .priority--low { color: var(--ink-2); }
 
+/* ---------- tags ---------- */
+.tag-chips { display: flex; flex-wrap: wrap; gap: 0.3rem; margin-top: 0.35rem; }
+.tag-chip {
+  display: inline-block;
+  font-size: 0.625rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  padding: 0.1rem 0.45rem;
+  border: 1px solid var(--rule);
+  background: var(--paper);
+  color: var(--ink-2);
+  text-decoration: none;
+}
+.tag-chip:hover { border-color: var(--ink); color: var(--ink); }
+.details-form { display: flex; flex-direction: column; gap: 0.8rem; max-width: 560px; }
+.details-form input[type="text"], .details-form textarea {
+  font-family: var(--font-body);
+  font-size: 0.75rem;
+  color: var(--ink);
+  background: var(--paper);
+  border: 1px solid var(--rule);
+  border-radius: 0;
+  padding: 0.45rem 0.6rem;
+  width: 100%;
+  box-sizing: border-box;
+}
+.notes-text { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 0.9rem; }
+
 /* ---------- notices ---------- */
 .notice { border-left: 3px solid var(--ink-3); background: var(--panel); color: var(--ink-2); padding: 0.6rem 0.9rem; margin-bottom: 1.1rem; font-size: 0.75rem; }
 .notice--ok { border-left-color: var(--green); background: #E6EFE9; color: var(--green); }
