@@ -17,13 +17,14 @@
  * A successful email delivery also records a `NOTIFICATION_SENT` audit event
  * through the Event Engine (catalog §26, AC10).
  */
-import type { DomainEvent } from "@domainhunter/domain-core";
+import { resolvePreference, type DomainEvent } from "@domainhunter/domain-core";
 import type { DomainWatch } from "@domainhunter/domain-core";
 import type {
   DomainEventRepository,
   DomainWatchRepository,
   Notification,
   NotificationChannel,
+  NotificationPreferenceRepository,
   NotificationRepository,
 } from "@domainhunter/domain-core";
 import { computeDedupKey } from "./dedup.ts";
@@ -39,6 +40,12 @@ export interface NotificationServiceDeps {
   email?: EmailProvider | null;
   /** Webhook providers (ntfy, Discord, Telegram, Apprise); each is an independent channel. */
   webhooks?: WebhookProvider[];
+  /**
+   * Per-event/channel/domain preferences. Absent = every eligible channel is
+   * used (legacy behavior). See `resolvePreference` for the precedence and
+   * the rule that keeps the panel on for CRITICAL/HIGH events.
+   */
+  preferences?: NotificationPreferenceRepository;
   /** Authorized recipient (RNF-010); email is skipped when absent. */
   emailTo?: string;
   /** Clock for timestamps (defaults to now, ISO-8601 UTC). */
@@ -135,14 +142,24 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
     const channels = channelsForPriority(event.priority);
     if (channels.length === 0) return [];
     const created: Notification[] = [];
+    const rules = deps.preferences?.rulesFor(watch.id) ?? [];
+    const allowed = (channel: NotificationChannel): boolean =>
+      resolvePreference(rules, {
+        domainWatchId: watch.id,
+        eventType: event.type,
+        channel,
+        priority: event.priority,
+      }).enabled;
     for (const channel of channels) {
       if (channel === "email" && !emailEnabled) continue;
+      if (!allowed(channel)) continue;
       const notification = createForChannel(watch, event, channel);
       if (notification) created.push(notification);
     }
     // Webhook channels follow the email rule: anything above LOW priority.
     if (channels.includes("email")) {
       for (const provider of webhooks) {
+        if (!allowed(provider.channel)) continue;
         const notification = createForChannel(watch, event, provider.channel);
         if (notification) created.push(notification);
       }
