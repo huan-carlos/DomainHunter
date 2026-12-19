@@ -5,6 +5,9 @@
  *   POST /domains            — register a `.br` domain, run the initial
  *                              check and return the initial diagnostic
  *                              (AC01/AC02/AC03)
+ *   POST /domains/batch      — register up to 200 domains, per-item report
+ *   POST /domains/import     — import CSV/JSON (raw body, max 1 MB)
+ *   GET  /domains/export     — export CSV (default) or JSON (?format=)
  *   GET  /domains            — list watched domains
  *   GET  /domains/:id        — detail (state, dates, monitoring)
  *   GET  /domains/:id/timeline — audit event timeline (RF-017, AC10)
@@ -36,7 +39,15 @@ import {
 } from "@domainhunter/domain-core";
 import type { MonitoringPhase } from "@domainhunter/domain-core";
 import type { IsavailProvider, RdapProvider, WhoisProvider } from "@domainhunter/providers";
-import { BrDomainError, registerDomain } from "../application/registration.ts";
+import { BrDomainError, registerDomain, type RegisterOptions } from "../application/registration.ts";
+import { MAX_BATCH_SIZE, registerBatch, type BatchItemInput } from "../application/batch.ts";
+import {
+  exportCsv,
+  exportJson,
+  ImportFormatError,
+  parseImportCsv,
+  parseImportJson,
+} from "../application/import-export.ts";
 
 export interface DomainAppDeps {
   watches: DomainWatchRepository;
@@ -59,6 +70,8 @@ export interface DomainAppDeps {
   frequencies?: Partial<Record<MonitoringPhase, PhaseFrequency>>;
   /** Pre-expiration window for phase B derivation (defaults to 45 days). */
   approachingWindowMs?: number;
+  /** Max simultaneous initial checks in batch/import (defaults to 1). */
+  batchConcurrency?: number;
 }
 
 export interface DomainApp {
@@ -75,7 +88,7 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.end(JSON.stringify(body));
 }
 
-async function readJsonBody(req: IncomingMessage): Promise<unknown> {
+async function readRawBody(req: IncomingMessage): Promise<string> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
@@ -88,7 +101,11 @@ async function readJsonBody(req: IncomingMessage): Promise<unknown> {
     }
     chunks.push(buffer);
   }
-  const raw = Buffer.concat(chunks).toString("utf8");
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+async function readJsonBody(req: IncomingMessage): Promise<unknown> {
+  const raw = await readRawBody(req);
   if (raw.length === 0) return undefined;
   try {
     return JSON.parse(raw);
@@ -357,6 +374,106 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
     });
   }
 
+  /** Shared by batch and import: run items through the unit registration. */
+  async function runBatch(items: BatchItemInput[]): Promise<unknown[]> {
+    return registerBatch(items, {
+      ...(deps.batchConcurrency != null ? { concurrency: deps.batchConcurrency } : {}),
+      register: (domain: string, options: RegisterOptions) =>
+        registerDomain(
+          domain,
+          {
+            watches: deps.watches,
+            events: deps.events,
+            jobs: deps.jobs,
+            providers: deps.providers,
+            ...(deps.clock != null ? { clock: deps.clock } : {}),
+            ...(deps.frequencies != null ? { frequencies: deps.frequencies } : {}),
+            ...(deps.approachingWindowMs != null
+              ? { approachingWindowMs: deps.approachingWindowMs }
+              : {}),
+            ...(deps.settings != null ? { settings: deps.settings } : {}),
+          },
+          options,
+        ),
+    });
+  }
+
+  async function handlePostBatch(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    let body: unknown;
+    try {
+      body = await readJsonBody(req);
+    } catch (error) {
+      if ((error as { code?: string }).code === "BODY_TOO_LARGE") {
+        sendJson(res, 413, { error: "body_too_large" });
+        return;
+      }
+      sendJson(res, 400, { error: "invalid_json" });
+      return;
+    }
+    const domains = (body as { domains?: unknown } | undefined)?.domains;
+    if (!Array.isArray(domains) || domains.some((d) => typeof d !== "string")) {
+      sendJson(res, 400, { error: "invalid_domains", message: "domains must be an array of strings" });
+      return;
+    }
+    if (domains.length > MAX_BATCH_SIZE) {
+      sendJson(res, 400, {
+        error: "batch_too_large",
+        message: `at most ${MAX_BATCH_SIZE} domains per request`,
+      });
+      return;
+    }
+    const results = await runBatch((domains as string[]).map((domain) => ({ domain })));
+    sendJson(res, 200, { results });
+  }
+
+  async function handlePostImport(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const contentType = (req.headers["content-type"] ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
+    if (contentType !== "text/csv" && contentType !== "application/json") {
+      sendJson(res, 415, {
+        error: "unsupported_media_type",
+        message: "use Content-Type text/csv or application/json",
+      });
+      return;
+    }
+    let raw: string;
+    try {
+      raw = await readRawBody(req);
+    } catch {
+      sendJson(res, 413, { error: "body_too_large" });
+      return;
+    }
+    let items: BatchItemInput[];
+    try {
+      items =
+        contentType === "text/csv" ? parseImportCsv(raw) : parseImportJson(JSON.parse(raw) as unknown);
+    } catch (error) {
+      if (error instanceof ImportFormatError) {
+        sendJson(res, 400, { error: "invalid_import", message: error.message });
+        return;
+      }
+      sendJson(res, 400, { error: "invalid_json" });
+      return;
+    }
+    const results = await runBatch(items);
+    sendJson(res, 200, { results });
+  }
+
+  function handleGetExport(url: URL, res: ServerResponse): void {
+    const format = url.searchParams.get("format") ?? "csv";
+    if (format !== "csv" && format !== "json") {
+      sendJson(res, 400, { error: "invalid_format", message: "format must be csv or json" });
+      return;
+    }
+    const watches = deps.watches.findAll();
+    const isCsv = format === "csv";
+    res.writeHead(200, {
+      "content-type": isCsv ? "text/csv; charset=utf-8" : "application/json; charset=utf-8",
+      "content-disposition": `attachment; filename="domainhunter-domains.${format}"`,
+      "connection": "close",
+    });
+    res.end(isCsv ? exportCsv(watches) : exportJson(watches));
+  }
+
   function handleGetDomains(_req: IncomingMessage, res: ServerResponse): void {
     sendJson(res, 200, { domains: deps.watches.findAll().map(serializeWatch) });
   }
@@ -521,6 +638,21 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
 
         if (method === "GET" && path === "/calendar.ics") {
           handleGetCalendar(url, res);
+          return;
+        }
+
+        if (method === "POST" && path === "/domains/batch") {
+          await handlePostBatch(req, res);
+          return;
+        }
+
+        if (method === "POST" && path === "/domains/import") {
+          await handlePostImport(req, res);
+          return;
+        }
+
+        if (method === "GET" && path === "/domains/export") {
+          handleGetExport(url, res);
           return;
         }
 

@@ -19,6 +19,8 @@ export interface BatchItemInput {
   monitoringState?: "ACTIVE" | "PAUSED";
   /** Source line (CSV imports). */
   line?: number;
+  /** Pre-validation failure (e.g. unknown priority): reported as invalid. */
+  error?: string;
 }
 
 export interface BatchItemResult {
@@ -46,6 +48,10 @@ export async function registerBatch(
 
   items.forEach((item, index) => {
     const base = item.line != null ? { line: item.line } : {};
+    if (item.error != null) {
+      results[index] = { domain: item.domain, status: "invalid", error: item.error, ...base };
+      return;
+    }
     let normalized: string;
     try {
       normalized = normalizeBrDomain(item.domain);

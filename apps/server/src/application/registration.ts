@@ -146,6 +146,13 @@ export async function registerDomain(
     },
   });
 
+  // The state machine derives priority from the status; an explicit priority
+  // requested by the caller (import) is applied after the initial check.
+  if (outcome.watch && options.priority != null && outcome.watch.priority !== options.priority) {
+    const patched = deps.watches.update(watch.id, { priority: options.priority });
+    if (patched) outcome.watch = patched;
+  }
+
   if (!outcome.watch) {
     // The watch cannot have vanished mid-flight; treat as registration
     // completed with the initial UNKNOWN state.
