@@ -1,4 +1,10 @@
-export type NotificationChannel = "email" | "dashboard";
+export type NotificationChannel =
+  | "email"
+  | "dashboard"
+  | "ntfy"
+  | "discord"
+  | "telegram"
+  | "apprise";
 
 export type NotificationStatus = "PENDING" | "SENT" | "FAILED";
 
