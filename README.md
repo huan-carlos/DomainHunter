@@ -119,4 +119,5 @@ O script instala dependências com o lockfile, verifica os tipos em todos os pac
 | `PATCH /domains/:id` | Pausa ou retoma o acompanhamento |
 | `DELETE /domains/:id` | Remove o acompanhamento |
 | `GET /notifications` | Lista notificações do painel |
-| `GET /settings` | Consulta as configurações de notificação |
+| `GET /settings` | Consulta as configurações de notificação (e-mail e lista `expirationNoticeDays`, padrão `[90, 30, 7, 2]`) |
+| `PUT /settings` | Atualiza e-mail e antecedências dos avisos de expiração: lista de 1 a 10 inteiros positivos, sem repetição, ordenada de forma decrescente; um inteiro único é aceito como lista de um item |

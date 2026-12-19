@@ -33,6 +33,7 @@ import { parseFilters } from "./domains.ts";
 import { renderDomainPage } from "./domain-page.ts";
 import { renderListPage } from "./list-page.ts";
 import { renderLoginPage } from "./login-page.ts";
+import { parseNoticeDays } from "./notice-days.ts";
 import { renderNotificationsPage } from "./notifications-page.ts";
 import { renderRegisterForm, renderRegisterResult } from "./register-page.ts";
 import { renderSettingsPage } from "./settings-page.ts";
@@ -355,28 +356,25 @@ export function createWebApp(options: WebAppOptions): WebApp {
           const form = await readFormBody(req);
           const notificationEmail = (form["notificationEmail"] ?? "").trim();
           const rawDays = form["expirationNoticeDays"] ?? "";
-          const expirationNoticeDays = Number(rawDays);
-          if (
-            !Number.isInteger(expirationNoticeDays) ||
-            expirationNoticeDays < 1 ||
-            expirationNoticeDays > 365
-          ) {
+          const parsedDays = parseNoticeDays(rawDays);
+          if (!parsedDays.ok) {
             sendHtml(
               res,
               400,
               renderSettingsPage({
                 settings: {
                   notificationEmail: notificationEmail || null,
-                  expirationNoticeDays,
+                  expirationNoticeDays: [],
                 },
                 actionBase,
                 value: notificationEmail,
-                error:
-                  "A antecedência deve ser um número inteiro entre 1 e 365 dias.",
+                daysValue: rawDays,
+                error: parsedDays.message,
               }),
             );
             return;
           }
+          const expirationNoticeDays = parsedDays.value;
           try {
             await options.api.saveSettings({
               notificationEmail: notificationEmail || null,

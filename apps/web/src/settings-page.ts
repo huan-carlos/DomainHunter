@@ -20,6 +20,8 @@ export interface SettingsPageProps {
   error?: string | null;
   /** Previously submitted email to keep in the field after an error. */
   value?: string;
+  /** Previously submitted lead times text, kept after a validation error. */
+  daysValue?: string;
 }
 
 export function renderSettingsPage(props: SettingsPageProps): string {
@@ -43,9 +45,9 @@ export function renderSettingsPage(props: SettingsPageProps): string {
       <span class="field-hint">Deixe em branco para desativar alertas por e-mail (RNF-010).</span>
     </label>
     <label>
-      <span>Antecedência do aviso de expiração (dias)</span>
-      <input type="number" name="expirationNoticeDays" min="1" max="365" value="${settings.expirationNoticeDays}" required />
-      <span class="field-hint">Quantos dias antes da expiração você quer ser avisado (RF-021).</span>
+      <span>Antecedências dos avisos de expiração (dias)</span>
+      <input type="text" name="expirationNoticeDays" inputmode="numeric" pattern="[0-9 ,]+" value="${escapeHtml(props.daysValue ?? settings.expirationNoticeDays.join(", "))}" placeholder="90, 30, 7, 2" required />
+      <span class="field-hint">Dias antes da expiração em que você quer ser avisado, separados por vírgula (até 10, sem repetir; RF-021).</span>
     </label>
     <button type="submit" class="button" data-testid="settings-save">Salvar configurações</button>
   </form>`;

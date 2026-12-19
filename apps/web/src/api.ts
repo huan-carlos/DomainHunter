@@ -75,7 +75,7 @@ export interface NotificationDto {
 /** Wire shape of notification settings (RF-021). */
 export interface NotificationSettingsDto {
   notificationEmail: string | null;
-  expirationNoticeDays: number;
+  expirationNoticeDays: number[];
 }
 
 /** Source-level outcome of the initial check (LEX-20 diagnostic). */
@@ -106,7 +106,7 @@ export interface DomainApiClient {
   markNotificationRead(id: string): Promise<NotificationDto>;
   clearNotifications(): Promise<{ cleared: number }>;
   getSettings(): Promise<NotificationSettingsDto>;
-  saveSettings(patch: { notificationEmail?: string | null; expirationNoticeDays?: number }): Promise<NotificationSettingsDto>;
+  saveSettings(patch: { notificationEmail?: string | null; expirationNoticeDays?: number[] }): Promise<NotificationSettingsDto>;
 }
 
 export interface ApiClientOptions {
