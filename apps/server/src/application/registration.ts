@@ -23,6 +23,7 @@ import {
   type DomainWatch,
   type DomainWatchRepository,
   type InitialCheckSource,
+  type NotificationSettingsRepository,
   type PhaseFrequency,
   type ScheduledJobRepository,
 } from "@domainhunter/domain-core";
@@ -48,8 +49,10 @@ export interface RegistrationDeps {
   clock?: () => string;
   /** Phase→frequency overrides (RNF-021). */
   frequencies?: Partial<Record<MonitoringPhase, PhaseFrequency>>;
-  /** Pre-expiration window for phase B derivation (defaults to 45 days). */
+  /** Pre-expiration window fallback when no settings are given (45 days). */
   approachingWindowMs?: number;
+  /** Notification settings: expiration notice lead times drive approaching events. */
+  settings?: Pick<NotificationSettingsRepository, "get">;
 }
 
 export type SourceStatus = "ok" | "error" | "skipped";
@@ -123,6 +126,7 @@ export async function registerDomain(
     ...(deps.approachingWindowMs != null
       ? { approachingWindowMs: deps.approachingWindowMs }
       : {}),
+    ...(deps.settings != null ? { settings: deps.settings } : {}),
   });
   const outcome = await checkService.run({
     watchId: watch.id,

@@ -5,6 +5,7 @@ import {
   SqliteDomainEventRepository,
   SqliteDomainWatchRepository,
   SqliteNotificationRepository,
+  SqliteNotificationSettingsRepository,
   SqliteScheduledJobRepository,
 } from "@domainhunter/domain-core";
 import type {
@@ -103,7 +104,8 @@ function initialCheckHandler(db: Database, notifications?: NotificationService):
   return async (job) => {
     const watches = new SqliteDomainWatchRepository(db);
     const events = new SqliteDomainEventRepository(db);
-    const check = createInitialCheckService({ watches, events });
+    const settings = new SqliteNotificationSettingsRepository(db);
+    const check = createInitialCheckService({ watches, events, settings });
     const outcome = await check.run({
       watchId: job.domainWatchId,
       providers: {

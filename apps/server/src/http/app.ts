@@ -321,6 +321,7 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
         ...(deps.approachingWindowMs != null
           ? { approachingWindowMs: deps.approachingWindowMs }
           : {}),
+        ...(deps.settings != null ? { settings: deps.settings } : {}),
       });
     } catch (error) {
       if (error instanceof BrDomainError) {

@@ -16,6 +16,7 @@
 import type { DomainEvent } from "../entities/domain-event.ts";
 import type { DomainWatch, DomainWatchStatus } from "../entities/domain-watch.ts";
 import type { DomainEventRepository } from "../repositories/domain-event-repository.ts";
+import type { NotificationSettingsRepository } from "../repositories/notification-settings-repository.ts";
 import type { DomainWatchRepository } from "../repositories/domain-watch-repository.ts";
 import type { MonitoringPhase } from "../entities/domain-watch.ts";
 import { priorityForState, transitionDomainState } from "../state-machine/state-machine.ts";
@@ -49,8 +50,33 @@ export interface InitialCheckServiceDeps {
   clock?: () => string;
   /** Phase→frequency overrides (RNF-021); defaults from the plan §7. */
   frequencies?: Partial<Record<MonitoringPhase, PhaseFrequency>>;
-  /** Pre-expiration window for phase B derivation (defaults to 45 days). */
+  /** Pre-expiration window used only as fallback when no settings are given (45 days). */
   approachingWindowMs?: number;
+  /**
+   * Notification settings: when present, the configured expiration notice lead
+   * times drive the approaching-expiration events (one per lead time/cycle).
+   */
+  settings?: Pick<NotificationSettingsRepository, "get">;
+}
+
+/** Lead times already emitted for this watch (evidence of earlier approaching events). */
+function emittedNoticesOf(
+  events: DomainEventRepository,
+  watchId: string,
+): { noticeDays: number; expirationAt: string }[] {
+  const out: { noticeDays: number; expirationAt: string }[] = [];
+  for (const event of events.findByDomainWatchId(watchId, 1000)) {
+    if (event.type !== "DOMAIN_APPROACHING_EXPIRATION") continue;
+    try {
+      const evidence = JSON.parse(event.evidenceJson) as { noticeDays?: unknown; expirationAt?: unknown };
+      if (typeof evidence.noticeDays === "number" && typeof evidence.expirationAt === "string") {
+        out.push({ noticeDays: evidence.noticeDays, expirationAt: evidence.expirationAt });
+      }
+    } catch {
+      // legacy event without structured evidence
+    }
+  }
+  return out;
 }
 
 export interface InitialCheckOutcome {
@@ -137,6 +163,12 @@ export function createInitialCheckService(deps: InitialCheckServiceDeps) {
       observations,
       now,
       ...(deps.approachingWindowMs != null ? { approachingWindowMs: deps.approachingWindowMs } : {}),
+      ...(deps.settings
+        ? {
+            noticeDays: deps.settings.get().expirationNoticeDays,
+            emittedNotices: emittedNoticesOf(deps.events, watch.id),
+          }
+        : {}),
       checkFailed,
       ...(checkFailed
         ? { checkFailureMessage: failures.join("; ") || "no source responded" }
