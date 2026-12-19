@@ -26,6 +26,7 @@ import {
   type Notification,
   type NotificationRepository,
   type NotificationSettingsRepository,
+  normalizeNoticeDays,
   type PhaseFrequency,
   type ScheduledJobRepository,
 } from "@domainhunter/domain-core";
@@ -226,7 +227,7 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
   /** Read notification settings (RF-021): alert email + expiration lead time. */
   function handleGetSettings(_req: IncomingMessage, res: ServerResponse): void {
     if (!deps.settings) {
-      sendJson(res, 200, { notificationEmail: null, expirationNoticeDays: 45 });
+      sendJson(res, 200, { notificationEmail: null, expirationNoticeDays: [90, 30, 7, 2] });
       return;
     }
     const settings = deps.settings.get();
@@ -261,26 +262,25 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
       sendJson(res, 400, { error: "invalid_email", message: "notificationEmail must be a string or null" });
       return;
     }
-    if (
-      expirationNoticeDays !== undefined &&
-      (typeof expirationNoticeDays !== "number" ||
-        !Number.isInteger(expirationNoticeDays) ||
-        expirationNoticeDays < 1 ||
-        expirationNoticeDays > 365)
-    ) {
-      sendJson(res, 400, {
-        error: "invalid_expiration_notice_days",
-        message: "expirationNoticeDays must be an integer between 1 and 365",
-      });
-      return;
+    let noticeDays: number[] | undefined;
+    if (expirationNoticeDays !== undefined) {
+      const result = normalizeNoticeDays(expirationNoticeDays);
+      if (!result.ok) {
+        sendJson(res, 400, {
+          error: "invalid_expiration_notice_days",
+          message: `expirationNoticeDays invalid: ${result.message}`,
+        });
+        return;
+      }
+      noticeDays = result.value;
     }
 
-    const patch: { notificationEmail?: string | null; expirationNoticeDays?: number } = {};
+    const patch: { notificationEmail?: string | null; expirationNoticeDays?: number[] } = {};
     if (notificationEmail !== undefined) {
       patch.notificationEmail = notificationEmail === "" ? null : (notificationEmail as string).trim();
     }
-    if (expirationNoticeDays !== undefined) {
-      patch.expirationNoticeDays = expirationNoticeDays as number;
+    if (noticeDays !== undefined) {
+      patch.expirationNoticeDays = noticeDays;
     }
     const settings = deps.settings.update(patch);
     sendJson(res, 200, {
