@@ -1,0 +1,98 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createInMemoryDatabase } from "./connection.ts";
+import { MIGRATIONS, runMigrations } from "./migrations.ts";
+
+const here = dirname(fileURLToPath(import.meta.url));
+
+function userVersion(db: ReturnType<typeof createInMemoryDatabase>): number {
+  return Number((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version);
+}
+
+function columns(db: ReturnType<typeof createInMemoryDatabase>, table: string): string[] {
+  return (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name);
+}
+
+function schemaSnapshot(db: ReturnType<typeof createInMemoryDatabase>): string[] {
+  return (
+    db.prepare("SELECT type, name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY type, name").all() as {
+      type: string;
+      name: string;
+    }[]
+  ).map((r) => `${r.type}:${r.name}`);
+}
+
+describe("migrations", () => {
+  it("are ordered with strictly increasing versions starting at 1", () => {
+    MIGRATIONS.forEach((m, i) => assert.equal(m.version, i + 1));
+  });
+
+  it("brings a new database to the latest version", () => {
+    const db = createInMemoryDatabase();
+    runMigrations(db);
+    assert.equal(userVersion(db), MIGRATIONS.length);
+    assert.ok(columns(db, "notification_settings").includes("expiration_notice_days_list"));
+  });
+
+  it("migrates a legacy database (schema.sql only) without losing data", () => {
+    const db = createInMemoryDatabase();
+    db.exec(readFileSync(join(here, "schema.sql"), "utf8"));
+    assert.equal(userVersion(db), 0);
+    db.prepare(
+      "INSERT INTO notification_settings (id, notification_email, expiration_notice_days, updated_at) VALUES ('default', 'a@b.com', 30, '2026-01-01T00:00:00.000Z')",
+    ).run();
+    db.prepare(
+      "INSERT INTO domain_watches (id, domain, status, priority, created_at, next_check_at) VALUES ('w1', 'exemplo.com.br', 'REGISTERED', 'LOW', 'x', 'y')",
+    ).run();
+
+    runMigrations(db);
+
+    assert.equal(userVersion(db), MIGRATIONS.length);
+    const row = db.prepare("SELECT * FROM notification_settings WHERE id = 'default'").get() as Record<string, unknown>;
+    assert.equal(row.notification_email, "a@b.com");
+    assert.equal(row.expiration_notice_days_list, "30");
+    assert.equal((db.prepare("SELECT COUNT(*) AS n FROM domain_watches").get() as { n: number }).n, 1);
+  });
+
+  it("legacy and new databases end in the same schema", () => {
+    const legacy = createInMemoryDatabase();
+    legacy.exec(readFileSync(join(here, "schema.sql"), "utf8"));
+    runMigrations(legacy);
+    const fresh = createInMemoryDatabase();
+    runMigrations(fresh);
+    assert.deepEqual(schemaSnapshot(legacy), schemaSnapshot(fresh));
+    assert.deepEqual(columns(legacy, "notification_settings"), columns(fresh, "notification_settings"));
+  });
+
+  it("is idempotent when run twice", () => {
+    const db = createInMemoryDatabase();
+    runMigrations(db);
+    const before = schemaSnapshot(db);
+    runMigrations(db);
+    assert.equal(userVersion(db), MIGRATIONS.length);
+    assert.deepEqual(schemaSnapshot(db), before);
+  });
+
+  it("rolls back a failing migration and keeps the version", () => {
+    const db = createInMemoryDatabase();
+    const bad = [
+      { version: 1, name: "ok", up: (d: typeof db) => d.exec("CREATE TABLE t1 (id TEXT)") },
+      {
+        version: 2,
+        name: "boom",
+        up: (d: typeof db) => {
+          d.exec("CREATE TABLE t2 (id TEXT)");
+          throw new Error("boom");
+        },
+      },
+    ];
+    assert.throws(() => runMigrations(db, bad), /boom/);
+    assert.equal(userVersion(db), 1);
+    const names = schemaSnapshot(db);
+    assert.ok(names.includes("table:t1"));
+    assert.ok(!names.includes("table:t2"));
+  });
+});

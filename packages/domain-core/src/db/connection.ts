@@ -1,7 +1,8 @@
 import { DatabaseSync } from "node:sqlite";
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join, resolve } from "node:path";
+import { runMigrations } from "./migrations.ts";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -32,5 +33,5 @@ export function createInMemoryDatabase(): DatabaseSync {
 }
 
 export function migrate(db: DatabaseSync): void {
-  db.exec(readFileSync(join(__dirname, "schema.sql"), "utf8"));
+  runMigrations(db);
 }
