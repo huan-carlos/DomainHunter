@@ -125,5 +125,6 @@ O script instala dependências com o lockfile, verifica os tipos em todos os pac
 | `PATCH /domains/:id` | Pausa ou retoma o acompanhamento |
 | `DELETE /domains/:id` | Remove o acompanhamento |
 | `GET /notifications` | Lista notificações do painel |
+| `GET /calendar.ics` | Exporta um calendário iCalendar (`text/calendar`) com um evento de dia inteiro por expiração (com alarmes nas antecedências configuradas) e por janela de liberação (candidaturas e resultado). Domínios pausados entram; removidos não. Use `?domain=<id>` para um domínio só. O painel serve o mesmo conteúdo em `/calendar.ics` (exige login) e oferece o link "Exportar calendário (.ics)" na lista e na página do domínio |
 | `GET /settings` | Consulta as configurações de notificação (e-mail e lista `expirationNoticeDays`, padrão `[90, 30, 7, 2]`) |
 | `PUT /settings` | Atualiza e-mail e antecedências dos avisos de expiração: lista de 1 a 10 inteiros positivos, sem repetição, ordenada de forma decrescente; um inteiro único é aceito como lista de um item |
