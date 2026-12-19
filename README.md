@@ -123,6 +123,7 @@ O script instala dependências com o lockfile, verifica os tipos em todos os pac
 | `GET /domains/export?format=csv\|json` | Exporta todos os domínios não removidos (padrão `csv`) como anexo (`Content-Disposition: attachment`). O arquivo pode ser reimportado |
 | `GET /domains` | Lista domínios acompanhados, com `tags` e `notes`. Filtros combináveis na query string: `q` (trecho do domínio ou das notas), `tag` (repetível; o domínio precisa ter todas), `status`, `priority`, `monitoringState`; ordenação com `sort` (`domain`, `expiration_at`, `next_check_at`, `created_at`) e `order` (`asc` ou `desc`; valores nulos ficam no fim). Valor inválido responde 400 com `message` explicando o erro. Exemplo: `/domains?tag=cliente&priority=HIGH&sort=expiration_at&order=asc` |
 | `GET /tags` | Lista as tags em uso com a contagem de domínios: `{ "tags": [{ "name": "cliente", "count": 3 }] }` |
+| `GET /stats` | Números do dashboard em JSON: `generatedAt` (ISO 8601), `totals` (`domains`, `active`, `paused`, `available`), `byStatus`, `byPhase` (A a E) e `byPriority` (todas as chaves, com zero quando vazio), `byTag` (10 mais usadas), `upcomingExpirations` e `upcomingReleases` (10 mais próximas, com `daysLeft` e `daysUntilStart`), `expirationTimeline` (12 meses a partir do atual, `{ month: "2026-08", count }`) e `recentActivity` (30 dias, `{ date, total, critical, high }`). Considera só domínios não removidos e usa consultas agregadas (`GROUP BY`) |
 | `GET /domains/:id` | Consulta um domínio |
 | `GET /domains/:id/timeline` | Lista seus eventos |
 | `POST /domains/:id/check` | Enfileira uma consulta manual |
@@ -162,3 +163,5 @@ Um evento sem nenhum canal habilitado não gera notificação, mas continua na l
 - No painel, `/domains/import` (exige login) aceita uma lista colada (um domínio por linha ou CSV) ou um arquivo e mostra o relatório por linha; a lista de domínios traz os links "Importar", "Exportar CSV" e "Exportar JSON".
 
 - No painel, a lista de domínios tem busca (domínio ou notas) e filtros por estado, prioridade e tag, mantidos na URL (`/domains?q=...&tag=...&status=...&priority=...`); as tags aparecem como chips e a página do domínio permite editar tags e notas. Todo texto de usuário é escapado.
+
+- No painel, a página inicial `/` é o dashboard de estatísticas (exige login): cartões de totais, barras por estado, fase, prioridade e tag, gráficos de expirações por mês e de eventos dos últimos 30 dias (SVG gerado no servidor, sem JavaScript de terceiros) e listas de próximas expirações e liberações com link para cada domínio. A lista de domínios fica em `/domains` (item "Domínios" do menu).
