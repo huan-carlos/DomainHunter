@@ -107,6 +107,11 @@ describe("renderDomainPage", () => {
     assert.match(html, /Confiança/);
   });
 
+  it("links to the per-domain calendar export", () => {
+    const html = renderDomainPage({ watch: makeWatch({ id: "w 1" }), events: [], actionBase: "/app", registrarUrl: "" });
+    assert.match(html, /href="\/app\/calendar\.ics\?domain=w%201"[^>]*>Exportar calendário \(\.ics\)/);
+  });
+
   it("renders available state with priority and availableSince", () => {
     const watch = makeWatch({
       status: "AVAILABLE",

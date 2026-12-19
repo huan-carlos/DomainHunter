@@ -105,6 +105,8 @@ export interface DomainApiClient {
   listNotifications(): Promise<{ notifications: NotificationDto[] }>;
   markNotificationRead(id: string): Promise<NotificationDto>;
   clearNotifications(): Promise<{ cleared: number }>;
+  /** iCalendar export (`GET /calendar.ics`), optionally for a single domain. */
+  getCalendar(domainId?: string): Promise<string>;
   getSettings(): Promise<NotificationSettingsDto>;
   saveSettings(patch: { notificationEmail?: string | null; expirationNoticeDays?: number[] }): Promise<NotificationSettingsDto>;
 }
@@ -243,6 +245,18 @@ export function createApiClient(options: ApiClientOptions): DomainApiClient {
     },
     async clearNotifications() {
       return request<{ cleared: number }>(`/notifications/clear`, { method: "POST" });
+    },
+    async getCalendar(domainId?: string) {
+      const query = domainId != null ? `?domain=${encodeURIComponent(domainId)}` : "";
+      let res: Response;
+      try {
+        res = await doFetch(`${base}/calendar.ics${query}`);
+      } catch (error) {
+        throw new ApiError(0, error instanceof Error ? error.message : "network error", "network_error");
+      }
+      const text = await res.text();
+      if (!res.ok) throw new ApiError(res.status, `request failed with status ${res.status}`);
+      return text;
     },
     async getSettings() {
       return request<NotificationSettingsDto>(`/settings`);

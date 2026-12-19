@@ -182,6 +182,7 @@ export function renderListPage(props: ListPageProps): string {
     <h1>Domínios monitorados</h1>
   </header>
   ${notices}
+  <p class="calendar-export"><a class="button button--ghost" data-testid="calendar-export" href="${escapeHtml(actionBase)}/calendar.ics">Exportar calendário (.ics)</a></p>
   ${renderFilterBar(filters, actionBase)}
   <p class="summary" data-testid="summary">${filtered.length} de ${domains.length} domínio(s) monitorados</p>
   ${renderTable(filtered, actionBase, filters)}`;

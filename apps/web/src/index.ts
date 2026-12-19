@@ -250,6 +250,32 @@ export function createWebApp(options: WebAppOptions): WebApp {
           return;
         }
 
+        if (method === "GET" && path === "/calendar.ics") {
+          const domainId = url.searchParams.get("domain");
+          try {
+            const calendar = await options.api.getCalendar(
+              domainId != null && domainId !== "" ? domainId : undefined,
+            );
+            res.writeHead(200, {
+              "content-type": "text/calendar; charset=utf-8",
+              "content-disposition": 'attachment; filename="domainhunter.ics"',
+              connection: "close",
+            });
+            res.end(calendar);
+          } catch (error) {
+            const status = error instanceof ApiError && error.status === 404 ? 404 : 502;
+            sendHtml(
+              res,
+              status,
+              renderErrorPage(
+                "Calendário indisponível",
+                "Não foi possível gerar o calendário.",
+              ),
+            );
+          }
+          return;
+        }
+
         if (method === "GET" && path === "/notifications") {
           const notice = url.searchParams.get("notice");
           try {

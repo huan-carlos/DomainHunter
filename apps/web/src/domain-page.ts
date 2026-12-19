@@ -293,6 +293,7 @@ export function renderDomainPage(props: DomainPageProps): string {
     <h2>Ações</h2>
     ${monitoringActions(watch, actionBase)}
     <div class="actions">
+      <a class="button button--ghost" data-testid="calendar-export" href="${escapeHtml(actionBase)}/calendar.ics?domain=${encodeURIComponent(watch.id)}">Exportar calendário (.ics)</a>
       <a class="button button--ghost" href="${escapeHtml(registrarUrl)}" target="_blank" rel="noopener noreferrer">Registrar domínio (Registro.br) ↗</a>
     </div>
   </section>

@@ -212,3 +212,8 @@ test("renderListPage sort headers preserve the active search query", () => {
   });
   assert.match(html, /href="\/web\/domains\?status=all&amp;priority=all&amp;sort=domain&amp;dir=desc&amp;q=meudominio"/);
 });
+
+test("renderListPage links to the calendar export", () => {
+  const html = renderListPage({ domains: [watch({})], actionBase: "/app" });
+  assert.match(html, /href="\/app\/calendar\.ics"[^>]*>Exportar calendário \(\.ics\)/);
+});

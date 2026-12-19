@@ -95,6 +95,9 @@ function makeApi(overrides: Partial<DomainApiClient> = {}): DomainApiClient {
     async getSettings() {
       return { notificationEmail: null, expirationNoticeDays: [90, 30, 7, 2] };
     },
+    async getCalendar(domainId?: string) {
+      return `BEGIN:VCALENDAR\r\nX-TEST:${domainId ?? "all"}\r\nEND:VCALENDAR\r\n`;
+    },
     async saveSettings(patch) {
       return {
         notificationEmail: patch.notificationEmail ?? null,
@@ -772,6 +775,25 @@ describe("auth (password gate)", () => {
     }
   });
 
+  it("GET /calendar.ics requires a session and serves text/calendar when authenticated", async () => {
+    const { port, close } = await startAuthApp("s3cr3t");
+    try {
+      const anon = await request(port, "/calendar.ics");
+      assert.equal(anon.status, 303);
+      assert.equal(anon.location, "/login?next=%2Fcalendar.ics");
+      const login = await request(port, "/login", loginForm("s3cr3t"));
+      const cookie = (login.setCookie ?? "").split(";")[0] ?? "";
+      const res = await fetch(`http://127.0.0.1:${port}/calendar.ics?domain=watch-1`, {
+        headers: { cookie },
+      });
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get("content-type"), "text/calendar; charset=utf-8");
+      assert.match(await res.text(), /X-TEST:watch-1/);
+    } finally {
+      await close();
+    }
+  });
+
   it("redirects to the requested page after login", async () => {
     const { port, close } = await startAuthApp("s3cr3t");
     try {
@@ -824,6 +846,36 @@ describe("auth (password gate)", () => {
     } finally {
       if (previous != null) process.env.DOMAINHUNTER_PASSWORD = previous;
       else delete process.env.DOMAINHUNTER_PASSWORD;
+    }
+  });
+});
+
+describe("calendar export route", () => {
+  it("GET /calendar.ics proxies the API calendar", async () => {
+    const { port, close } = await startApp(makeApi());
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/calendar.ics`);
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get("content-type"), "text/calendar; charset=utf-8");
+      assert.match(await res.text(), /X-TEST:all/);
+    } finally {
+      await close();
+    }
+  });
+
+  it("returns 502 when the API fails", async () => {
+    const { port, close } = await startApp(
+      makeApi({
+        async getCalendar() {
+          throw new Error("down");
+        },
+      }),
+    );
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/calendar.ics`);
+      assert.equal(res.status, 502);
+    } finally {
+      await close();
     }
   });
 });
