@@ -133,6 +133,26 @@ O script instala dependências com o lockfile, verifica os tipos em todos os pac
 | `GET /settings` | Consulta as configurações de notificação (e-mail e lista `expirationNoticeDays`, padrão `[90, 30, 7, 2]`) |
 | `PUT /settings` | Atualiza e-mail e antecedências dos avisos de expiração: lista de 1 a 10 inteiros positivos, sem repetição, ordenada de forma decrescente; um inteiro único é aceito como lista de um item |
 
+| `GET /notification-preferences` | Preferências globais de alerta: `{ "channels": [...], "preferences": [{ "eventType", "channel", "enabled", "inherited" }] }`, uma entrada por evento e canal ativo. `inherited: true` indica que o valor vem do padrão (nenhuma regra salva) |
+| `PUT /notification-preferences` | Substitui o conjunto de regras globais: `{ "preferences": [{ "eventType", "channel", "enabled" }] }`. `eventType` e `channel` desconhecidos, regras repetidas ou `enabled` não booleano respondem 400 |
+| `GET /domains/:id/notification-preferences` | Valores efetivos para o domínio; `inherited: true` quando vêm do padrão global (ou do comportamento padrão, habilitado) |
+| `PUT /domains/:id/notification-preferences` | Substitui as sobrescritas do domínio (mesmo corpo do `PUT` global) |
+| `DELETE /domains/:id/notification-preferences` | Remove as sobrescritas do domínio, que volta a herdar o padrão global |
+| `POST /notification-preferences/bulk` | Aplica uma regra a vários domínios: `{ "domainIds": [...], "eventType", "channel", "enabled" }`, no máximo 500 ids. Responde `{ "applied": n, "unknown": [ids não encontrados] }` |
+
+As respostas listam só os canais ativos na instância: `dashboard` (painel) sempre; `email` com `DOMAINHUNTER_SMTP_HOST` e `DOMAINHUNTER_NOTIFICATION_EMAIL_TO`; `ntfy`, `discord`, `telegram` e `apprise` quando as variáveis obrigatórias de cada um estão presentes.
+
+### Regra de herança dos alertas
+
+Para um evento, um domínio e um canal, o worker decide nesta ordem:
+
+1. O canal `dashboard` (painel) nunca é desativado para eventos de prioridade `CRITICAL` ou `HIGH`, mesmo que exista regra em contrário, para não silenciar alertas críticos por engano.
+2. Vale a regra do próprio domínio, se existir.
+3. Senão, a regra global.
+4. Senão, o comportamento anterior: o canal fica habilitado.
+
+Um evento sem nenhum canal habilitado não gera notificação, mas continua na linha do tempo do domínio. No painel web, `/notifications/preferences` edita o padrão global, a página de cada domínio mostra as células "herdado do padrão" com o botão "Restaurar padrão", e a lista de domínios permite selecionar vários e usar "Definir alerta".
+
 ### Formato do CSV de importação e exportação
 
 - Cabeçalho obrigatório `domain`; colunas opcionais `priority` (`CRITICAL`, `HIGH`, `MEDIUM`, `LOW`; padrão `LOW`), `monitoring_state` (`ACTIVE`, `PAUSED`; padrão `ACTIVE`), `tags` (separadas por `;`, ex.: `cliente;vip`) e `notes` (texto livre). Os nomes de colunas não diferenciam maiúsculas de minúsculas e colunas desconhecidas são ignoradas.
