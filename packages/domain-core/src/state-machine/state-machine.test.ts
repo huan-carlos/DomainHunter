@@ -418,3 +418,63 @@ describe("transitionDomainState — contract", () => {
     assert.equal(DOMAIN_STATE_MACHINE_VERSION, "state-machine@v1");
   });
 });
+
+describe("transitionDomainState — avisos por antecedência", () => {
+  const EXP = "2026-09-01T00:00:00.000Z"; // 21 dias após NOW
+  const approaching = (events: { type: string; evidenceJson: string }[]) =>
+    events
+      .filter((e) => e.type === "DOMAIN_APPROACHING_EXPIRATION")
+      .map((e) => JSON.parse(e.evidenceJson) as { noticeDays: number; expirationAt: string });
+
+  it("emite só a menor antecedência alcançada ao cadastrar já dentro de várias janelas", () => {
+    const { events, next } = run({
+      current: snapshot({ status: "REGISTERED", expirationAt: EXP }),
+      observations: [whois({ expiresAt: EXP })],
+      noticeDays: [90, 30, 7, 2],
+    });
+    assert.equal(next.status, "EXPIRATION_APPROACHING");
+    assert.equal(approaching(events).length, 1);
+    assert.equal(approaching(events)[0]!.noticeDays, 30);
+    assert.equal(approaching(events)[0]!.expirationAt, EXP);
+  });
+
+  it("não repete antecedências já emitidas no ciclo e não dispara as maiores depois", () => {
+    const { events } = run({
+      current: snapshot({ status: "EXPIRATION_APPROACHING", expirationAt: EXP }),
+      observations: [whois({ expiresAt: EXP })],
+      noticeDays: [90, 30, 7, 2],
+      emittedNotices: [{ noticeDays: 30, expirationAt: EXP }],
+    });
+    assert.equal(approaching(events).length, 0);
+  });
+
+  it("dispara a próxima antecedência quando os dias restantes a alcançam", () => {
+    const { events } = run({
+      current: snapshot({ status: "EXPIRATION_APPROACHING", expirationAt: "2026-08-17T00:00:00.000Z" }),
+      observations: [whois({ expiresAt: "2026-08-17T00:00:00.000Z" })], // 6 dias
+      noticeDays: [90, 30, 7, 2],
+      emittedNotices: [{ noticeDays: 30, expirationAt: "2026-08-17T00:00:00.000Z" }],
+    });
+    assert.deepEqual(approaching(events).map((a) => a.noticeDays), [7]);
+  });
+
+  it("um novo ciclo de expiração (renovação) reinicia os avisos", () => {
+    const { events } = run({
+      current: snapshot({ status: "EXPIRATION_APPROACHING", expirationAt: EXP }),
+      observations: [whois({ expiresAt: "2026-08-20T00:00:00.000Z" })],
+      noticeDays: [90, 30, 7, 2],
+      emittedNotices: [{ noticeDays: 30, expirationAt: EXP }],
+    });
+    assert.deepEqual(approaching(events).map((a) => a.noticeDays), [30]);
+  });
+
+  it("não emite nada fora das janelas configuradas", () => {
+    const { events, next } = run({
+      current: snapshot({ status: "REGISTERED", expirationAt: EXP }),
+      observations: [whois({ expiresAt: EXP })],
+      noticeDays: [7, 2],
+    });
+    assert.equal(next.status, "REGISTERED");
+    assert.equal(approaching(events).length, 0);
+  });
+});
