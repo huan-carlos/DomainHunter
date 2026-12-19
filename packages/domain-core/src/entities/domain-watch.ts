@@ -46,4 +46,6 @@ export interface DomainWatch {
   /** Parser versions used in the last query (RNF-016). */
   clientVersions: Record<string, string> | null;
   deletedAt: string | null;
+  /** Free-form user notes (max 2000 chars). */
+  notes: string | null;
 }

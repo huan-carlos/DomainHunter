@@ -67,6 +67,22 @@ describe("migrations", () => {
     assert.deepEqual(columns(legacy, "notification_settings"), columns(fresh, "notification_settings"));
   });
 
+  it("migration 3 adds notes, tags and domain_watch_tags to legacy and new databases", () => {
+    const legacy = createInMemoryDatabase();
+    legacy.exec(readFileSync(join(here, "schema.sql"), "utf8"));
+    runMigrations(legacy);
+    const fresh = createInMemoryDatabase();
+    runMigrations(fresh);
+    for (const db of [legacy, fresh]) {
+      assert.ok(columns(db, "domain_watches").includes("notes"));
+      assert.deepEqual(columns(db, "tags"), ["id", "name"]);
+      assert.deepEqual(columns(db, "domain_watch_tags"), ["domain_watch_id", "tag_id"]);
+    }
+    assert.deepEqual(columns(legacy, "domain_watches"), columns(fresh, "domain_watches"));
+    fresh.prepare("INSERT INTO tags (id, name) VALUES ('1', 'Abc')").run();
+    assert.throws(() => fresh.prepare("INSERT INTO tags (id, name) VALUES ('2', 'aBC')").run());
+  });
+
   it("is idempotent when run twice", () => {
     const db = createInMemoryDatabase();
     runMigrations(db);

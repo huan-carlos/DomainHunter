@@ -25,7 +25,9 @@ export type DomainWatchCreate = Omit<
   | "lastSuccessfulCheckAt"
   | "availableSince"
   | "clientVersions"
+  | "notes"
 > & {
+  notes?: string | null;
   monitoringState?: MonitoringState;
   phase?: MonitoringPhase;
   checkFailureCount?: number;
@@ -82,6 +84,7 @@ function fromRow(row: Record<string, unknown>): DomainWatch {
     phase: String(row.phase) as MonitoringPhase,
     clientVersions: fromJson<Record<string, string>>(row.client_versions == null ? null : String(row.client_versions)),
     deletedAt: row.deleted_at == null ? null : String(row.deleted_at),
+    notes: row.notes == null ? null : String(row.notes),
   };
 }
 
@@ -121,6 +124,7 @@ export class SqliteDomainWatchRepository implements DomainWatchRepository {
       phase: input.phase ?? "A",
       clientVersions: input.clientVersions ?? null,
       deletedAt: null,
+      notes: input.notes ?? null,
     };
     this.db
       .prepare(
@@ -129,8 +133,8 @@ export class SqliteDomainWatchRepository implements DomainWatchRepository {
             last_check_at, next_check_at, expiration_at, last_known_owner, last_known_owner_id,
             release_process_id, release_start_at, release_end_at, last_whois_check_at, last_rdap_check_at,
             last_isavail_check_at, last_successful_check_at, available_since, check_failure_count,
-            phase, client_versions, deleted_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            phase, client_versions, deleted_at, notes)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         watch.id,
@@ -157,7 +161,8 @@ export class SqliteDomainWatchRepository implements DomainWatchRepository {
         watch.checkFailureCount,
         watch.phase,
         watch.clientVersions == null ? null : toJson(watch.clientVersions),
-        watch.deletedAt
+        watch.deletedAt,
+        watch.notes
       );
     return watch;
   }
@@ -205,7 +210,7 @@ export class SqliteDomainWatchRepository implements DomainWatchRepository {
            last_check_at = ?, next_check_at = ?, expiration_at = ?, last_known_owner = ?, last_known_owner_id = ?,
            release_process_id = ?, release_start_at = ?, release_end_at = ?, last_whois_check_at = ?,
            last_rdap_check_at = ?, last_isavail_check_at = ?, last_successful_check_at = ?, available_since = ?,
-           check_failure_count = ?, phase = ?, client_versions = ?, deleted_at = ?
+           check_failure_count = ?, phase = ?, client_versions = ?, deleted_at = ?, notes = ?
          WHERE id = ?`
       )
       .run(
@@ -232,6 +237,7 @@ export class SqliteDomainWatchRepository implements DomainWatchRepository {
         updated.phase,
         updated.clientVersions == null ? null : toJson(updated.clientVersions),
         updated.deletedAt,
+        updated.notes,
         id
       );
     return updated;

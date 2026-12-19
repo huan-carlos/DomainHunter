@@ -43,6 +43,25 @@ export const MIGRATIONS: readonly Migration[] = [
       }
     },
   },
+  {
+    version: 3,
+    name: "domain_notes_and_tags",
+    up: (db) => {
+      if (!hasColumn(db, "domain_watches", "notes")) {
+        db.exec("ALTER TABLE domain_watches ADD COLUMN notes TEXT");
+      }
+      db.exec(`CREATE TABLE IF NOT EXISTS tags (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE COLLATE NOCASE
+      )`);
+      db.exec(`CREATE TABLE IF NOT EXISTS domain_watch_tags (
+        domain_watch_id TEXT NOT NULL REFERENCES domain_watches(id) ON DELETE CASCADE,
+        tag_id TEXT NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+        PRIMARY KEY (domain_watch_id, tag_id)
+      )`);
+      db.exec("CREATE INDEX IF NOT EXISTS idx_domain_watch_tags_tag ON domain_watch_tags(tag_id)");
+    },
+  },
 ];
 
 function currentVersion(db: DatabaseSync): number {

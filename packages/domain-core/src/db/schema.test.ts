@@ -18,6 +18,8 @@ describe("schema", () => {
     assert.ok(names.has("scheduled_jobs"));
     assert.ok(names.has("notifications"));
     assert.ok(names.has("notification_settings"));
+    assert.ok(names.has("tags"));
+    assert.ok(names.has("domain_watch_tags"));
   });
 
   it("creates the required indexes", () => {
@@ -41,6 +43,6 @@ describe("schema", () => {
     const tables = db
       .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
       .all() as { name: string }[];
-    assert.equal(tables.length, 6);
+    assert.equal(tables.length, 8);
   });
 });

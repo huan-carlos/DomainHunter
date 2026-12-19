@@ -26,6 +26,7 @@ export * from "./repositories/domain-event-repository.ts";
 export * from "./repositories/scheduled-job-repository.ts";
 export * from "./repositories/notification-repository.ts";
 export * from "./repositories/notification-settings-repository.ts";
+export * from "./tags/tag-repository.ts";
 
 export {
   createDatabase,
