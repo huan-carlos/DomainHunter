@@ -9,6 +9,7 @@ import {
   SqliteDomainWatchRepository,
   SqliteNotificationRepository,
   SqliteNotificationSettingsRepository,
+  SqliteReleaseProcessRepository,
   SqliteScheduledJobRepository,
 } from "@domainhunter/domain-core";
 import { createDomainApp, type DomainAppDeps } from "./app.ts";
@@ -633,6 +634,70 @@ describe("notification settings routes (RF-021, LEX-28)", () => {
       const { status, body } = await putJson(port, "/settings", { expirationNoticeDays: 30 });
       assert.equal(status, 200);
       assert.deepEqual(body.expirationNoticeDays, [30]);
+    } finally {
+      await close();
+    }
+  });
+});
+
+describe("GET /calendar.ics", () => {
+  function seed() {
+    const db = createInMemoryDatabase();
+    migrate(db);
+    const watches = new SqliteDomainWatchRepository(db);
+    const settings = new SqliteNotificationSettingsRepository(db);
+    const releaseProcesses = new SqliteReleaseProcessRepository(db);
+    const process = releaseProcesses.create({
+      sourceReference: "ref-1",
+      startAt: null,
+      endAt: null,
+      candidatureWindowEndAt: null,
+      rawJson: null,
+      candidatureWindowStartAt: "2026-10-01T00:00:00.000Z",
+      publicationAt: "2026-10-20T00:00:00.000Z",
+      status: "CANDIDATURE_OPEN",
+      source: "registro.br",
+      collectedAt: FIXED_NOW,
+    });
+    const base = { userId: null, status: "REGISTERED", priority: "HIGH", nextCheckAt: FIXED_NOW } as const;
+    const a = watches.create({ ...base, domain: "a.com.br", expirationAt: "2026-09-10T00:00:00.000Z", releaseProcessId: process.id });
+    const b = watches.create({ ...base, domain: "b.com.br", expirationAt: "2026-11-10T00:00:00.000Z" });
+    const gone = watches.create({ ...base, domain: "removido.com.br", expirationAt: "2026-12-10T00:00:00.000Z" });
+    watches.delete(gone.id);
+    return { watches, settings, releaseProcesses, a, b };
+  }
+
+  it("serves text/calendar with active domains and alarms from settings", async () => {
+    const { watches, settings, releaseProcesses, a, b } = seed();
+    settings.update({ expirationNoticeDays: [14] });
+    const { port, close } = await startApp(makeDeps({ watches, settings, releaseProcesses }));
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/calendar.ics`);
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get("content-type"), "text/calendar; charset=utf-8");
+      const body = await res.text();
+      assert.ok(body.startsWith("BEGIN:VCALENDAR\r\n"));
+      assert.match(body, new RegExp(`UID:${a.id}-expiracao@domainhunter`));
+      assert.match(body, new RegExp(`UID:${b.id}-expiracao@domainhunter`));
+      assert.match(body, new RegExp(`UID:${a.id}-liberacao-publicacao@domainhunter`));
+      assert.match(body, /TRIGGER:-P14D/);
+      assert.equal(body.includes("removido.com.br"), false);
+    } finally {
+      await close();
+    }
+  });
+
+  it("?domain=<id> limits to one domain and 404s for unknown ids", async () => {
+    const { watches, settings, releaseProcesses, a, b } = seed();
+    const { port, close } = await startApp(makeDeps({ watches, settings, releaseProcesses }));
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/calendar.ics?domain=${a.id}`);
+      assert.equal(res.status, 200);
+      const body = await res.text();
+      assert.match(body, /a\.com\.br/);
+      assert.equal(body.includes(b.id), false);
+      const missing = await fetch(`http://127.0.0.1:${port}/calendar.ics?domain=nope`);
+      assert.equal(missing.status, 404);
     } finally {
       await close();
     }

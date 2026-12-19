@@ -11,6 +11,7 @@
  *   POST /domains/:id/check  — manual immediate check (enqueue job, RF-027)
  *   PATCH /domains/:id       — pause/resume monitoring (RF-022)
  *   DELETE /domains/:id      — stop/remove monitoring (RF-023)
+ *   GET  /calendar.ics       — iCalendar export (optional ?domain=<id>)
  *   GET  /health             — healthcheck
  *
  * Responses are JSON; dates are ISO-8601 UTC (RNF-018). The app is built on
@@ -26,8 +27,11 @@ import {
   type Notification,
   type NotificationRepository,
   type NotificationSettingsRepository,
+  DEFAULT_EXPIRATION_NOTICE_DAYS,
+  generateCalendar,
   normalizeNoticeDays,
   type PhaseFrequency,
+  type ReleaseProcessRepository,
   type ScheduledJobRepository,
 } from "@domainhunter/domain-core";
 import type { MonitoringPhase } from "@domainhunter/domain-core";
@@ -42,6 +46,8 @@ export interface DomainAppDeps {
   notifications?: NotificationRepository;
   /** Notification settings (RF-021): alert email + expiration lead time. */
   settings?: NotificationSettingsRepository;
+  /** Release processes, used by the calendar export. */
+  releaseProcesses?: ReleaseProcessRepository;
   providers: {
     whois: WhoisProvider;
     rdap: RdapProvider;
@@ -464,6 +470,39 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
     res.end();
   }
 
+  /** iCalendar export of expirations and release windows. */
+  function handleGetCalendar(url: URL, res: ServerResponse): void {
+    const domainId = url.searchParams.get("domain");
+    let watches: DomainWatch[];
+    if (domainId != null && domainId !== "") {
+      const watch = deps.watches.findById(domainId);
+      if (!watch) {
+        sendJson(res, 404, { error: "not_found", id: domainId });
+        return;
+      }
+      watches = [watch];
+    } else {
+      watches = deps.watches.findAll();
+    }
+    const noticeDays = deps.settings?.get().expirationNoticeDays ?? [...DEFAULT_EXPIRATION_NOTICE_DAYS];
+    const domains = watches.map((watch) => ({
+      watch,
+      releaseProcess:
+        watch.releaseProcessId != null ? (deps.releaseProcesses?.findById(watch.releaseProcessId) ?? null) : null,
+    }));
+    const body = generateCalendar({
+      domains,
+      noticeDays,
+      now: deps.clock?.() ?? new Date().toISOString(),
+    });
+    res.writeHead(200, {
+      "content-type": "text/calendar; charset=utf-8",
+      "content-disposition": 'inline; filename="domainhunter.ics"',
+      "connection": "close",
+    });
+    res.end(body);
+  }
+
   function handleHealth(_req: IncomingMessage, res: ServerResponse): void {
     sendJson(res, 200, { status: "ok", service: "domainhunter-server" });
   }
@@ -477,6 +516,11 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
 
         if (method === "GET" && path === "/health") {
           handleHealth(req, res);
+          return;
+        }
+
+        if (method === "GET" && path === "/calendar.ics") {
+          handleGetCalendar(url, res);
           return;
         }
 
