@@ -83,6 +83,9 @@ export interface RegisterOptions {
   priority?: WatchPriority;
   /** Initial monitoring state (default ACTIVE). */
   monitoringState?: "ACTIVE" | "PAUSED";
+  /** Normalized tags and notes, applied by the caller that owns the tag store. */
+  tags?: string[];
+  notes?: string;
 }
 
 export async function registerDomain(
@@ -107,6 +110,7 @@ export async function registerDomain(
     monitoringState: options.monitoringState ?? "ACTIVE",
     nextCheckAt: createdAt,
     phase: "A",
+    ...(options.notes != null ? { notes: options.notes } : {}),
   });
 
   deps.events.create({

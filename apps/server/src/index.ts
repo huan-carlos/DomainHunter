@@ -9,6 +9,7 @@ import {
   SqliteNotificationSettingsRepository,
   SqliteReleaseProcessRepository,
   SqliteScheduledJobRepository,
+  SqliteTagRepository,
 } from "@domainhunter/domain-core";
 import {
   createIsavailClientV1,
@@ -56,6 +57,7 @@ export function createDefaultApp(options?: {
     notifications: new SqliteNotificationRepository(db),
     settings: new SqliteNotificationSettingsRepository(db),
     releaseProcesses: new SqliteReleaseProcessRepository(db),
+    tags: new SqliteTagRepository(db),
     providers: {
       whois: createWhoisClientV1(),
       rdap: createRdapClientV1(),

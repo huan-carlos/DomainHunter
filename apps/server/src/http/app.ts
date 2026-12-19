@@ -8,11 +8,13 @@
  *   POST /domains/batch      — register up to 200 domains, per-item report
  *   POST /domains/import     — import CSV/JSON (raw body, max 1 MB)
  *   GET  /domains/export     — export CSV (default) or JSON (?format=)
- *   GET  /domains            — list watched domains
+ *   GET  /domains            — list watched domains (filters: q, tag, status,
+ *                              priority, monitoringState; sort, order)
+ *   GET  /tags               — tags with domain counts
  *   GET  /domains/:id        — detail (state, dates, monitoring)
  *   GET  /domains/:id/timeline — audit event timeline (RF-017, AC10)
  *   POST /domains/:id/check  — manual immediate check (enqueue job, RF-027)
- *   PATCH /domains/:id       — pause/resume monitoring (RF-022)
+ *   PATCH /domains/:id       — pause/resume monitoring (RF-022), tags and notes
  *   DELETE /domains/:id      — stop/remove monitoring (RF-023)
  *   GET  /calendar.ics       — iCalendar export (optional ?domain=<id>)
  *   GET  /health             — healthcheck
@@ -36,6 +38,10 @@ import {
   type PhaseFrequency,
   type ReleaseProcessRepository,
   type ScheduledJobRepository,
+  type TagRepository,
+  normalizeNotes,
+  normalizeTags,
+  TagValidationError,
 } from "@domainhunter/domain-core";
 import type { MonitoringPhase } from "@domainhunter/domain-core";
 import type { IsavailProvider, RdapProvider, WhoisProvider } from "@domainhunter/providers";
@@ -48,6 +54,7 @@ import {
   parseImportCsv,
   parseImportJson,
 } from "../application/import-export.ts";
+import { DomainQueryError, parseDomainQuery, queryWatches } from "../application/domain-query.ts";
 
 export interface DomainAppDeps {
   watches: DomainWatchRepository;
@@ -57,6 +64,8 @@ export interface DomainAppDeps {
   notifications?: NotificationRepository;
   /** Notification settings (RF-021): alert email + expiration lead time. */
   settings?: NotificationSettingsRepository;
+  /** Per-domain tags (also used by filters and import/export). */
+  tags?: TagRepository;
   /** Release processes, used by the calendar export. */
   releaseProcesses?: ReleaseProcessRepository;
   providers: {
@@ -141,6 +150,7 @@ function serializeWatch(watch: DomainWatch): Record<string, unknown> {
     availableSince: watch.availableSince,
     checkFailureCount: watch.checkFailureCount,
     clientVersions: watch.clientVersions,
+    notes: watch.notes,
   };
 }
 
@@ -203,6 +213,11 @@ function serializeDashboardNotification(
 }
 
 export function createDomainApp(deps: DomainAppDeps): DomainApp {
+  /** Watch JSON plus its tags (empty when no tag store is configured). */
+  function serializeWatchWithTags(watch: DomainWatch, tags?: readonly string[]): Record<string, unknown> {
+    return { ...serializeWatch(watch), tags: tags ?? deps.tags?.tagsFor(watch.id) ?? [] };
+  }
+
   /** Dashboard notifications across all watched domains, newest first (RF-020). */
   function handleGetDashboardNotifications(_req: IncomingMessage, res: ServerResponse): void {
     if (!deps.notifications) {
@@ -363,13 +378,13 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
       sendJson(res, 409, {
         error: "domain_already_watched",
         domain: result.watch.domain,
-        watch: serializeWatch(result.watch),
+        watch: serializeWatchWithTags(result.watch),
       });
       return;
     }
 
     sendJson(res, 201, {
-      ...serializeWatch(result.watch),
+      ...serializeWatchWithTags(result.watch),
       initialCheck: result.diagnostic,
     });
   }
@@ -378,8 +393,8 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
   async function runBatch(items: BatchItemInput[]): Promise<unknown[]> {
     return registerBatch(items, {
       ...(deps.batchConcurrency != null ? { concurrency: deps.batchConcurrency } : {}),
-      register: (domain: string, options: RegisterOptions) =>
-        registerDomain(
+      register: async (domain: string, options: RegisterOptions) => {
+        const result = await registerDomain(
           domain,
           {
             watches: deps.watches,
@@ -394,7 +409,12 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
             ...(deps.settings != null ? { settings: deps.settings } : {}),
           },
           options,
-        ),
+        );
+        if (result.kind === "created" && options.tags != null && deps.tags != null) {
+          deps.tags.setTags(result.watch.id, options.tags);
+        }
+        return result;
+      },
     });
   }
 
@@ -471,11 +491,28 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
       "content-disposition": `attachment; filename="domainhunter-domains.${format}"`,
       "connection": "close",
     });
-    res.end(isCsv ? exportCsv(watches) : exportJson(watches));
+    const tagsByWatch = deps.tags?.tagsByWatch() ?? new Map<string, string[]>();
+    res.end(isCsv ? exportCsv(watches, tagsByWatch) : exportJson(watches, tagsByWatch));
   }
 
-  function handleGetDomains(_req: IncomingMessage, res: ServerResponse): void {
-    sendJson(res, 200, { domains: deps.watches.findAll().map(serializeWatch) });
+  function handleGetDomains(url: URL, res: ServerResponse): void {
+    let query;
+    try {
+      query = parseDomainQuery(url.searchParams);
+    } catch (error) {
+      if (error instanceof DomainQueryError) {
+        sendJson(res, 400, { error: "invalid_query", message: error.message });
+        return;
+      }
+      throw error;
+    }
+    const tagsByWatch = deps.tags?.tagsByWatch() ?? new Map<string, string[]>();
+    const watches = queryWatches(deps.watches.findAll(), tagsByWatch, query);
+    sendJson(res, 200, { domains: watches.map((w) => serializeWatchWithTags(w, tagsByWatch.get(w.id) ?? [])) });
+  }
+
+  function handleGetTags(res: ServerResponse): void {
+    sendJson(res, 200, { tags: deps.tags?.listWithCounts() ?? [] });
   }
 
   function handleGetDomain(id: string, _req: IncomingMessage, res: ServerResponse): void {
@@ -484,7 +521,7 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
       sendJson(res, 404, { error: "not_found", id });
       return;
     }
-    sendJson(res, 200, serializeWatch(watch));
+    sendJson(res, 200, serializeWatchWithTags(watch));
   }
 
   function handleGetTimeline(id: string, _req: IncomingMessage, res: ServerResponse): void {
@@ -534,7 +571,7 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
     sendJson(res, 202, {
       status: "queued",
       job: { id: job.id, kind: job.kind, runAt: job.runAt },
-      watch: serializeWatch(watch),
+      watch: serializeWatchWithTags(watch),
     });
   }
 
@@ -557,22 +594,50 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
       sendJson(res, 400, { error: "invalid_json" });
       return;
     }
-    const monitoringState = (body as { monitoringState?: unknown } | undefined)?.monitoringState;
-    if (monitoringState !== "PAUSED" && monitoringState !== "ACTIVE") {
+    const fields = (body ?? {}) as { monitoringState?: unknown; tags?: unknown; notes?: unknown };
+    const hasState = fields.monitoringState !== undefined;
+    const hasTags = fields.tags !== undefined;
+    const hasNotes = fields.notes !== undefined;
+    if (!hasTags && !hasNotes && fields.monitoringState !== "PAUSED" && fields.monitoringState !== "ACTIVE") {
       sendJson(res, 400, {
         error: "invalid_monitoring_state",
         message: "monitoringState must be PAUSED or ACTIVE",
       });
       return;
     }
-    const updated = deps.watches.update(id, {
-      monitoringState: monitoringState as MonitoringState,
-    });
+    if (hasState && fields.monitoringState !== "PAUSED" && fields.monitoringState !== "ACTIVE") {
+      sendJson(res, 400, {
+        error: "invalid_monitoring_state",
+        message: "monitoringState must be PAUSED or ACTIVE",
+      });
+      return;
+    }
+    let tags: string[] | undefined;
+    let notes: string | null | undefined;
+    try {
+      if (hasTags) tags = normalizeTags(fields.tags);
+      if (hasNotes) notes = normalizeNotes(fields.notes);
+    } catch (error) {
+      if (error instanceof TagValidationError) {
+        sendJson(res, 400, { error: "invalid_tags_or_notes", message: error.message });
+        return;
+      }
+      throw error;
+    }
+    if (tags != null && deps.tags == null) {
+      sendJson(res, 501, { error: "tags_unavailable", message: "tag store not configured" });
+      return;
+    }
+    const patch: Partial<DomainWatch> = {};
+    if (hasState) patch.monitoringState = fields.monitoringState as MonitoringState;
+    if (notes !== undefined) patch.notes = notes;
+    const updated = deps.watches.update(id, patch);
     if (!updated) {
       sendJson(res, 404, { error: "not_found", id });
       return;
     }
-    sendJson(res, 200, serializeWatch(updated));
+    if (tags != null) deps.tags!.setTags(id, tags);
+    sendJson(res, 200, serializeWatchWithTags(updated));
   }
 
   /** Stop and remove monitoring (RF-023). Soft delete per repository. */
@@ -661,8 +726,13 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
           return;
         }
 
+        if (method === "GET" && path === "/tags") {
+          handleGetTags(res);
+          return;
+        }
+
         if (method === "GET" && path === "/domains") {
-          handleGetDomains(req, res);
+          handleGetDomains(url, res);
           return;
         }
 
