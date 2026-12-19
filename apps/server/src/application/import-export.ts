@@ -2,7 +2,7 @@
  * Import parsing and export formatting for `/domains/import` and
  * `/domains/export`. Exported CSV/JSON can be re-imported as is.
  */
-import type { DomainWatch } from "@domainhunter/domain-core";
+import { normalizeNotes, normalizeTags, TagValidationError, type DomainWatch } from "@domainhunter/domain-core";
 import type { BatchItemInput } from "./batch.ts";
 import { parseCsv, serializeCsv } from "./csv.ts";
 
@@ -19,11 +19,29 @@ export const EXPORT_COLUMNS = [
   "current_holder",
   "next_check_at",
   "created_at",
+  "tags",
+  "notes",
 ] as const;
 
 export class ImportFormatError extends Error {}
 
-type Fields = { priority?: unknown; monitoringState?: unknown };
+type Fields = { priority?: unknown; monitoringState?: unknown; tags?: unknown; notes?: unknown };
+
+/** Undo the export's CSV formula guard (`'=...` becomes `=...`). */
+function unguard(value: string): string {
+  return /^'[=+\-@]/.test(value) ? value.slice(1) : value;
+}
+
+/** Tags arrive as `a;b;c` text or as a JSON array. */
+function parseTagsField(value: unknown): string[] | undefined {
+  if (value == null) return undefined;
+  const list = Array.isArray(value)
+    ? value
+    : typeof value === "string"
+      ? unguard(value).split(";").filter((t) => t.trim() !== "")
+      : value;
+  return normalizeTags(list);
+}
 
 function applyFields(item: BatchItemInput, fields: Fields): BatchItemInput {
   const priority = typeof fields.priority === "string" ? fields.priority.trim().toUpperCase() : "";
@@ -33,6 +51,17 @@ function applyFields(item: BatchItemInput, fields: Fields): BatchItemInput {
   }
   if (fields.monitoringState != null && typeof fields.monitoringState !== "string") {
     return { ...item, error: "monitoring_state inválido" };
+  }
+  try {
+    const tags = parseTagsField(fields.tags);
+    if (tags != null && tags.length > 0) item.tags = tags;
+    if (fields.notes != null) {
+      const notes = normalizeNotes(typeof fields.notes === "string" ? unguard(fields.notes) : fields.notes);
+      if (notes != null) item.notes = notes;
+    }
+  } catch (error) {
+    if (error instanceof TagValidationError) return { ...item, error: error.message };
+    throw error;
   }
   if (priority !== "") {
     if (!(PRIORITIES as readonly string[]).includes(priority)) {
@@ -55,12 +84,16 @@ export function parseImportCsv(text: string): BatchItemInput[] {
   if (domainCol < 0) throw new ImportFormatError("CSV precisa do cabeçalho 'domain'");
   const priorityCol = header.indexOf("priority");
   const stateCol = header.indexOf("monitoring_state");
+  const tagsCol = header.indexOf("tags");
+  const notesCol = header.indexOf("notes");
   return rows.map((row) =>
     applyFields(
       { domain: (row.cells[domainCol] ?? "").trim(), line: row.line },
       {
         priority: priorityCol >= 0 ? (row.cells[priorityCol] ?? "") : undefined,
         monitoringState: stateCol >= 0 ? (row.cells[stateCol] ?? "") : undefined,
+        tags: tagsCol >= 0 ? (row.cells[tagsCol] ?? "") : undefined,
+        notes: notesCol >= 0 ? (row.cells[notesCol] ?? "") : undefined,
       },
     ),
   );
@@ -77,14 +110,21 @@ export function parseImportJson(value: unknown): BatchItemInput[] {
       const domain = typeof o.domain === "string" ? o.domain : "";
       return applyFields(
         { domain },
-        { priority: o.priority, monitoringState: o.monitoring_state ?? o.monitoringState },
+        {
+          priority: o.priority,
+          monitoringState: o.monitoring_state ?? o.monitoringState,
+          tags: typeof o.tags === "string" ? o.tags.split(";").filter((t) => t.trim() !== "") : o.tags,
+          notes: o.notes,
+        },
       );
     }
     return { domain: String(entry), error: "item inválido" };
   });
 }
 
-function exportRecord(w: DomainWatch): Record<(typeof EXPORT_COLUMNS)[number], string | null> {
+type TagsByWatch = ReadonlyMap<string, readonly string[]>;
+
+function exportRecord(w: DomainWatch, tags: TagsByWatch): Record<(typeof EXPORT_COLUMNS)[number], string | null> {
   return {
     domain: w.domain,
     status: w.status,
@@ -95,18 +135,20 @@ function exportRecord(w: DomainWatch): Record<(typeof EXPORT_COLUMNS)[number], s
     current_holder: w.lastKnownOwner,
     next_check_at: w.nextCheckAt,
     created_at: w.createdAt,
+    tags: (tags.get(w.id) ?? []).join(";"),
+    notes: w.notes,
   };
 }
 
-export function exportJson(watches: readonly DomainWatch[]): string {
-  return JSON.stringify(watches.map(exportRecord));
+export function exportJson(watches: readonly DomainWatch[], tags: TagsByWatch = new Map()): string {
+  return JSON.stringify(watches.map((w) => exportRecord(w, tags)));
 }
 
-export function exportCsv(watches: readonly DomainWatch[]): string {
+export function exportCsv(watches: readonly DomainWatch[], tags: TagsByWatch = new Map()): string {
   return serializeCsv(
     EXPORT_COLUMNS,
     watches.map((w) => {
-      const r = exportRecord(w);
+      const r = exportRecord(w, tags);
       return EXPORT_COLUMNS.map((c) => r[c]);
     }),
   );

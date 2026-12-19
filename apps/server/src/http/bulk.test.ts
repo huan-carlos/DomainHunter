@@ -8,6 +8,7 @@ import {
   SqliteDomainEventRepository,
   SqliteDomainWatchRepository,
   SqliteScheduledJobRepository,
+  SqliteTagRepository,
 } from "@domainhunter/domain-core";
 import { createDomainApp, type DomainAppDeps } from "./app.ts";
 import { providers } from "./test-providers.ts";
@@ -20,6 +21,7 @@ function makeDeps(overrides: Partial<DomainAppDeps> = {}): DomainAppDeps {
     watches: new SqliteDomainWatchRepository(db),
     events: new SqliteDomainEventRepository(db),
     jobs: new SqliteScheduledJobRepository(db),
+    tags: new SqliteTagRepository(db),
     providers: providers(),
     clock: () => "2026-08-11T12:00:00.000Z",
     ...overrides,
@@ -178,7 +180,7 @@ describe("GET /domains/export", () => {
       const parsed = parseCsv(text);
       assert.deepEqual(parsed.header, [
         "domain", "status", "priority", "monitoring_state", "phase",
-        "expiration_at", "current_holder", "next_check_at", "created_at",
+        "expiration_at", "current_holder", "next_check_at", "created_at", "tags", "notes",
       ]);
       assert.equal(parsed.rows.length, 2);
       assert.equal(text.includes("gone.com.br"), false);

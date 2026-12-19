@@ -17,6 +17,8 @@ export interface BatchItemInput {
   domain: string;
   priority?: WatchPriority;
   monitoringState?: "ACTIVE" | "PAUSED";
+  tags?: string[];
+  notes?: string;
   /** Source line (CSV imports). */
   line?: number;
   /** Pre-validation failure (e.g. unknown priority): reported as invalid. */
@@ -81,6 +83,8 @@ export async function registerBatch(
       const options: RegisterOptions = {
         ...(item.priority != null ? { priority: item.priority } : {}),
         ...(item.monitoringState != null ? { monitoringState: item.monitoringState } : {}),
+        ...(item.tags != null ? { tags: item.tags } : {}),
+        ...(item.notes != null ? { notes: item.notes } : {}),
       };
       try {
         const outcome = await deps.register(domain, options);
