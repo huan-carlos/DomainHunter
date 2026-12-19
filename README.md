@@ -118,6 +118,9 @@ O script instala dependências com o lockfile, verifica os tipos em todos os pac
 | --- | --- |
 | `GET /health` | Estado do servidor |
 | `POST /domains` | Cadastra um domínio `.br` e executa a consulta inicial |
+| `POST /domains/batch` | Cadastra até 200 domínios: corpo `{ "domains": ["a.com.br", ...] }`. Responde 200 com `results`, um item por domínio: `{ domain, status: "created" \| "duplicate" \| "invalid", id?, error? }`. Um item inválido ou duplicado não impede os demais; as consultas iniciais rodam em sequência (uma por vez) para não sobrecarregar o WHOIS |
+| `POST /domains/import` | Importa a partir do corpo cru (máx. 1 MB) em `text/csv` ou `application/json` (array de strings ou de objetos com `domain`, `priority`, `monitoring_state`). Mesmo relatório do lote, com `line` para CSV. Veja o formato abaixo |
+| `GET /domains/export?format=csv\|json` | Exporta todos os domínios não removidos (padrão `csv`) como anexo (`Content-Disposition: attachment`). O arquivo pode ser reimportado |
 | `GET /domains` | Lista domínios acompanhados |
 | `GET /domains/:id` | Consulta um domínio |
 | `GET /domains/:id/timeline` | Lista seus eventos |
@@ -128,3 +131,11 @@ O script instala dependências com o lockfile, verifica os tipos em todos os pac
 | `GET /calendar.ics` | Exporta um calendário iCalendar (`text/calendar`) com um evento de dia inteiro por expiração (com alarmes nas antecedências configuradas) e por janela de liberação (candidaturas e resultado). Domínios pausados entram; removidos não. Use `?domain=<id>` para um domínio só. O painel serve o mesmo conteúdo em `/calendar.ics` (exige login) e oferece o link "Exportar calendário (.ics)" na lista e na página do domínio |
 | `GET /settings` | Consulta as configurações de notificação (e-mail e lista `expirationNoticeDays`, padrão `[90, 30, 7, 2]`) |
 | `PUT /settings` | Atualiza e-mail e antecedências dos avisos de expiração: lista de 1 a 10 inteiros positivos, sem repetição, ordenada de forma decrescente; um inteiro único é aceito como lista de um item |
+
+### Formato do CSV de importação e exportação
+
+- Cabeçalho obrigatório `domain`; colunas opcionais `priority` (`CRITICAL`, `HIGH`, `MEDIUM`, `LOW`; padrão `LOW`) e `monitoring_state` (`ACTIVE`, `PAUSED`; padrão `ACTIVE`). Os nomes de colunas não diferenciam maiúsculas de minúsculas e colunas desconhecidas são ignoradas.
+- Separador `,` ou `;` (detectado no cabeçalho), BOM UTF-8, campos entre aspas (`""` escapa aspas) e linhas em branco são aceitos.
+- Valor inválido em `priority` ou `monitoring_state` marca só aquela linha como `invalid`.
+- A exportação gera as colunas `domain, status, priority, monitoring_state, phase, expiration_at, current_holder, next_check_at, created_at`, com escape correto e proteção contra injeção de fórmulas (células iniciadas por `=`, `+`, `-` ou `@` recebem `'` na frente). Esse CSV pode ser reimportado como está; domínios já monitorados voltam como `duplicate`.
+- No painel, `/domains/import` (exige login) aceita uma lista colada (um domínio por linha ou CSV) ou um arquivo e mostra o relatório por linha; a lista de domínios traz os links "Importar", "Exportar CSV" e "Exportar JSON".
