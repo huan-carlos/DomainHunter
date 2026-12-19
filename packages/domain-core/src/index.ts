@@ -32,5 +32,6 @@ export {
   migrate,
   type Database,
 } from "./db/connection.ts";
+export { MIGRATIONS, runMigrations, type Migration } from "./db/migrations.ts";
 export { now, toJson, fromJson } from "./db/helpers.ts";
 export { uuidv7 } from "./uuid.ts";
