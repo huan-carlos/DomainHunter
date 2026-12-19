@@ -1,10 +1,12 @@
 import { createServer, type Server } from "node:http";
 import {
+  activeChannelsFromEnv,
   createDatabase,
   defaultDatabasePath,
   migrate,
   SqliteDomainEventRepository,
   SqliteDomainWatchRepository,
+  SqliteNotificationPreferenceRepository,
   SqliteNotificationRepository,
   SqliteNotificationSettingsRepository,
   SqliteReleaseProcessRepository,
@@ -58,6 +60,8 @@ export function createDefaultApp(options?: {
     settings: new SqliteNotificationSettingsRepository(db),
     releaseProcesses: new SqliteReleaseProcessRepository(db),
     tags: new SqliteTagRepository(db),
+    preferences: new SqliteNotificationPreferenceRepository(db),
+    activeChannels: () => activeChannelsFromEnv(process.env),
     providers: {
       whois: createWhoisClientV1(),
       rdap: createRdapClientV1(),

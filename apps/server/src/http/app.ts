@@ -11,6 +11,9 @@
  *   GET  /domains            — list watched domains (filters: q, tag, status,
  *                              priority, monitoringState; sort, order)
  *   GET  /tags               — tags with domain counts
+ *   GET/PUT /notification-preferences           — global alert rules
+ *   GET/PUT/DELETE /domains/:id/notification-preferences — per-domain overrides
+ *   POST /notification-preferences/bulk         — one rule for many domains
  *   GET  /domains/:id        — detail (state, dates, monitoring)
  *   GET  /domains/:id/timeline — audit event timeline (RF-017, AC10)
  *   POST /domains/:id/check  — manual immediate check (enqueue job, RF-027)
@@ -30,8 +33,15 @@ import {
   type DomainWatchRepository,
   type MonitoringState,
   type Notification,
+  type NotificationChannel,
+  type NotificationPreferenceRepository,
   type NotificationRepository,
   type NotificationSettingsRepository,
+  isPreferenceChannel,
+  isPreferenceEventType,
+  PREFERENCE_EVENT_TYPES,
+  type PreferenceInput,
+  type PreferenceRule,
   DEFAULT_EXPIRATION_NOTICE_DAYS,
   generateCalendar,
   normalizeNoticeDays,
@@ -64,6 +74,10 @@ export interface DomainAppDeps {
   notifications?: NotificationRepository;
   /** Notification settings (RF-021): alert email + expiration lead time. */
   settings?: NotificationSettingsRepository;
+  /** Notification preferences per event, channel and domain. */
+  preferences?: NotificationPreferenceRepository;
+  /** Channels active in this instance (defaults to the panel only). */
+  activeChannels?: () => NotificationChannel[];
   /** Per-domain tags (also used by filters and import/export). */
   tags?: TagRepository;
   /** Release processes, used by the calendar export. */
@@ -212,7 +226,158 @@ function serializeDashboardNotification(
   };
 }
 
+const MAX_BULK_PREFERENCE_DOMAINS = 500;
+
+class PreferenceValidationError extends Error {}
+
+/** Validates `{ preferences: [{ eventType, channel, enabled }] }`. */
+function parsePreferenceList(body: unknown): PreferenceInput[] {
+  const list = (body as { preferences?: unknown } | null | undefined)?.preferences;
+  if (!Array.isArray(list)) throw new PreferenceValidationError("preferences deve ser uma lista");
+  const seen = new Set<string>();
+  return list.map((raw) => {
+    const item = (raw ?? {}) as { eventType?: unknown; channel?: unknown; enabled?: unknown };
+    if (!isPreferenceEventType(item.eventType)) {
+      throw new PreferenceValidationError(`eventType desconhecido: ${String(item.eventType)}`);
+    }
+    if (!isPreferenceChannel(item.channel)) {
+      throw new PreferenceValidationError(`channel desconhecido: ${String(item.channel)}`);
+    }
+    if (typeof item.enabled !== "boolean") throw new PreferenceValidationError("enabled deve ser booleano");
+    const key = `${item.eventType}|${item.channel}`;
+    if (seen.has(key)) throw new PreferenceValidationError(`regra duplicada: ${key}`);
+    seen.add(key);
+    return { eventType: item.eventType, channel: item.channel, enabled: item.enabled };
+  });
+}
+
 export function createDomainApp(deps: DomainAppDeps): DomainApp {
+  /**
+   * Full event x active-channel matrix. `inherited` is true when the value
+   * comes from the level above (domain view: the global set or the default;
+   * global view: the default, i.e. enabled).
+   */
+  function preferenceMatrix(domainWatchId: string | null): Record<string, unknown> {
+    const channels = deps.activeChannels?.() ?? ["dashboard"];
+    const global = deps.preferences?.listGlobal() ?? [];
+    const own = domainWatchId != null ? (deps.preferences?.listForDomain(domainWatchId) ?? []) : global;
+    const find = (rules: PreferenceRule[], eventType: string, channel: string) =>
+      rules.find((r) => r.eventType === eventType && r.channel === channel);
+    const preferences = PREFERENCE_EVENT_TYPES.flatMap((eventType) =>
+      channels.map((channel) => {
+        const rule = find(own, eventType, channel);
+        if (rule) return { eventType, channel, enabled: rule.enabled, inherited: false };
+        const fallback = domainWatchId != null ? find(global, eventType, channel) : undefined;
+        return { eventType, channel, enabled: fallback?.enabled ?? true, inherited: true };
+      }),
+    );
+    return { channels, preferences };
+  }
+
+  async function readPreferenceBody(req: IncomingMessage, res: ServerResponse): Promise<{ ok: true; body: unknown } | { ok: false }> {
+    try {
+      return { ok: true, body: await readJsonBody(req) };
+    } catch (error) {
+      const code = (error as { code?: string }).code;
+      if (code === "BODY_TOO_LARGE") sendJson(res, 413, { error: "body_too_large" });
+      else sendJson(res, 400, { error: "invalid_json" });
+      return { ok: false };
+    }
+  }
+
+  function sendPreferenceError(res: ServerResponse, error: unknown): void {
+    if (error instanceof PreferenceValidationError) {
+      sendJson(res, 400, { error: "invalid_preferences", message: error.message });
+      return;
+    }
+    throw error;
+  }
+
+  /** GET/PUT /notification-preferences (global set). */
+  async function handleGlobalPreferences(method: string, req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (!deps.preferences) {
+      sendJson(res, 501, { error: "preferences_unavailable" });
+      return;
+    }
+    if (method === "PUT") {
+      const read = await readPreferenceBody(req, res);
+      if (!read.ok) return;
+      try {
+        deps.preferences.replaceGlobal(parsePreferenceList(read.body));
+      } catch (error) {
+        sendPreferenceError(res, error);
+        return;
+      }
+    }
+    sendJson(res, 200, preferenceMatrix(null));
+  }
+
+  /** GET/PUT/DELETE /domains/:id/notification-preferences. */
+  async function handleDomainPreferences(
+    id: string,
+    method: string,
+    req: IncomingMessage,
+    res: ServerResponse,
+  ): Promise<void> {
+    if (!deps.preferences) {
+      sendJson(res, 501, { error: "preferences_unavailable" });
+      return;
+    }
+    if (!deps.watches.findById(id)) {
+      sendJson(res, 404, { error: "not_found", id });
+      return;
+    }
+    if (method === "PUT") {
+      const read = await readPreferenceBody(req, res);
+      if (!read.ok) return;
+      try {
+        deps.preferences.replaceForDomain(id, parsePreferenceList(read.body));
+      } catch (error) {
+        sendPreferenceError(res, error);
+        return;
+      }
+    } else if (method === "DELETE") {
+      deps.preferences.clearForDomain(id);
+    }
+    sendJson(res, 200, preferenceMatrix(id));
+  }
+
+  /** POST /notification-preferences/bulk: one rule applied to many domains. */
+  async function handleBulkPreferences(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (!deps.preferences) {
+      sendJson(res, 501, { error: "preferences_unavailable" });
+      return;
+    }
+    const read = await readPreferenceBody(req, res);
+    if (!read.ok) return;
+    const body = (read.body ?? {}) as { domainIds?: unknown; eventType?: unknown; channel?: unknown; enabled?: unknown };
+    let message: string | null = null;
+    if (!Array.isArray(body.domainIds) || body.domainIds.length === 0 || !body.domainIds.every((v) => typeof v === "string")) {
+      message = "domainIds deve ser uma lista não vazia de textos";
+    } else if (body.domainIds.length > MAX_BULK_PREFERENCE_DOMAINS) {
+      message = `no máximo ${MAX_BULK_PREFERENCE_DOMAINS} domínios por requisição`;
+    } else if (!isPreferenceEventType(body.eventType)) {
+      message = "eventType desconhecido";
+    } else if (!isPreferenceChannel(body.channel)) {
+      message = "channel desconhecido";
+    } else if (typeof body.enabled !== "boolean") {
+      message = "enabled deve ser booleano";
+    }
+    if (message != null) {
+      sendJson(res, 400, { error: "invalid_preferences", message });
+      return;
+    }
+    const ids = [...new Set(body.domainIds as string[])];
+    const known = ids.filter((id) => deps.watches.findById(id) != null);
+    const unknown = ids.filter((id) => !known.includes(id));
+    deps.preferences.upsertMany(known, {
+      eventType: body.eventType as PreferenceInput["eventType"],
+      channel: body.channel as PreferenceInput["channel"],
+      enabled: body.enabled as boolean,
+    });
+    sendJson(res, 200, { applied: known.length, unknown });
+  }
+
   /** Watch JSON plus its tags (empty when no tag store is configured). */
   function serializeWatchWithTags(watch: DomainWatch, tags?: readonly string[]): Record<string, unknown> {
     return { ...serializeWatch(watch), tags: tags ?? deps.tags?.tagsFor(watch.id) ?? [] };
@@ -723,6 +888,22 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
 
         if (method === "POST" && path === "/domains") {
           await handlePostDomains(req, res);
+          return;
+        }
+
+        if (path === "/notification-preferences/bulk" && method === "POST") {
+          await handleBulkPreferences(req, res);
+          return;
+        }
+
+        if (path === "/notification-preferences" && (method === "GET" || method === "PUT")) {
+          await handleGlobalPreferences(method, req, res);
+          return;
+        }
+
+        const preferencesMatch = path.match(/^\/domains\/([^/]+)\/notification-preferences$/);
+        if (preferencesMatch && (method === "GET" || method === "PUT" || method === "DELETE")) {
+          await handleDomainPreferences(decodeURIComponent(preferencesMatch[1] ?? ""), method, req, res);
           return;
         }
 
