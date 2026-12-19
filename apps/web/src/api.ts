@@ -126,7 +126,29 @@ export interface ImportResultDto {
   line?: number;
 }
 
+/** Wire shape of `GET /stats` (`DashboardStats` in domain-core). */
+export interface StatsDto {
+  generatedAt: string;
+  totals: { domains: number; active: number; paused: number; available: number };
+  byStatus: Record<string, number>;
+  byPhase: Record<string, number>;
+  byPriority: Record<string, number>;
+  byTag: { name: string; count: number }[];
+  upcomingExpirations: { id: string; domain: string; status: string; expirationAt: string; daysLeft: number }[];
+  upcomingReleases: {
+    id: string;
+    domain: string;
+    status: string;
+    releaseStartAt: string;
+    releaseEndAt: string | null;
+    daysUntilStart: number;
+  }[];
+  expirationTimeline: { month: string; count: number }[];
+  recentActivity: { date: string; total: number; critical: number; high: number }[];
+}
+
 export interface DomainApiClient {
+  getStats(): Promise<StatsDto>;
   listDomains(): Promise<{ domains: DomainWatchDto[] }>;
   getDomain(id: string): Promise<DomainWatchDto>;
   getTimeline(id: string): Promise<DomainEventDto[]>;
@@ -223,6 +245,9 @@ export function createApiClient(options: ApiClientOptions): DomainApiClient {
   }
 
   return {
+    async getStats() {
+      return request<StatsDto>(`/stats`);
+    },
     async listDomains() {
       return request<{ domains: DomainWatchDto[] }>(`/domains`);
     },

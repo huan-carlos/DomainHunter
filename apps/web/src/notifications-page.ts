@@ -110,7 +110,7 @@ export function renderNotificationsPage(props: NotificationsPageProps): string {
 
   const body = `
   <header class="page-head">
-    <a class="back" href="${escapeHtml(actionBase)}/domains">← Dashboard</a>
+    <a class="back" href="${escapeHtml(actionBase)}/domains">← Domínios</a>
     <h1>Notificações</h1>
   </header>
   ${notices}

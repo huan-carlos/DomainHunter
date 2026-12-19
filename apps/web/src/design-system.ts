@@ -10,7 +10,7 @@
  * Every page renders through `pageShell` + `navBar` so the identity is one
  * coherent system instead of five drifted style blocks.
  */
-export type NavKey = "domains" | "notifications" | "preferences" | "settings";
+export type NavKey = "dashboard" | "domains" | "notifications" | "preferences" | "settings";
 export type StampTone = "green" | "red" | "amber" | "blue" | "grey";
 
 export function escapeHtml(value: string): string {
@@ -99,7 +99,7 @@ export function renderErrorPage(title: string, message: string): string {
   </header>
   <p class="muted">${escapeHtml(message)}</p>
   <div class="actions">
-    <a class="button" href="/domains">Voltar ao dashboard</a>
+    <a class="button" href="/">Voltar ao dashboard</a>
   </div>`;
   return pageShell({
     title: `${title} — DomainHunter`,
@@ -111,7 +111,8 @@ export function renderErrorPage(title: string, message: string): string {
 
 export function navBar(active: NavKey, actionBase: string): string {
   const items: { key: NavKey; label: string; href: string }[] = [
-    { key: "domains", label: "Dashboard", href: `${actionBase}/domains` },
+    { key: "dashboard", label: "Dashboard", href: `${actionBase}/` },
+    { key: "domains", label: "Domínios", href: `${actionBase}/domains` },
     {
       key: "notifications",
       label: "Notificações",
@@ -131,7 +132,7 @@ export function navBar(active: NavKey, actionBase: string): string {
     )
     .join("\n    ");
   return `<nav class="nav">
-    <a class="nav__brand" href="${escapeHtml(actionBase)}/domains">domainhunter<span class="cursor" aria-hidden="true">▍</span></a>
+    <a class="nav__brand" href="${escapeHtml(actionBase)}/">domainhunter<span class="cursor" aria-hidden="true">▍</span></a>
     <div class="nav__links">
       ${links}
       <button type="button" class="nav__theme" data-theme-toggle aria-pressed="false"><span data-theme-label>Modo escuro</span></button>
@@ -646,6 +647,40 @@ form.settings input:focus { border-bottom-color: var(--accent); }
 form.settings input::placeholder { color: var(--ink-3); }
 form.settings input:invalid { border-bottom-color: var(--accent); }
 form.settings .field-hint { font-weight: 400; text-transform: none; letter-spacing: 0; }
+
+/* ---------- stats dashboard ---------- */
+.stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 1rem; margin-bottom: 1.25rem; }
+.stat-card { background: var(--panel); border: 1px solid var(--rule); border-top: 3px solid var(--ink); padding: 0.9rem 1.1rem; }
+.stat-card__label { font-size: 0.625rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.1em; color: var(--ink-2); }
+.stat-card__value { font-family: var(--font-display); font-weight: 700; font-size: 1.9rem; line-height: 1.2; }
+.stat-card--green { border-top-color: var(--green); }
+.stat-card--amber { border-top-color: var(--amber); }
+.stats-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1.25rem; }
+.stats-cols > .card { margin-bottom: 0; }
+.stats-cols + .card, .stats-cols + .stats-cols, .card + .stats-cols { margin-top: 1.25rem; }
+ul.bars { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.5rem; }
+ul.bars li { display: grid; grid-template-columns: minmax(7rem, 11rem) 1fr 3rem; align-items: center; gap: 0.6rem; font-size: 0.75rem; }
+.bars__label { color: var(--ink); overflow-wrap: anywhere; }
+.bars__label a { color: var(--ink); }
+.bars__track { background: var(--panel-deep); border: 1px solid var(--rule); height: 0.9rem; display: block; }
+.bars__fill { display: block; height: 100%; background: var(--blue); min-width: 2px; }
+.bars__value { text-align: right; font-weight: 700; color: var(--ink); }
+.chart { width: 100%; height: auto; display: block; }
+.chart text { font-family: var(--font-body); font-size: 10px; fill: var(--ink-2); }
+.chart .chart__value { fill: var(--ink); font-weight: 700; }
+.chart .chart__axis { stroke: var(--rule); stroke-width: 1; }
+.chart .chart__col { fill: var(--blue); }
+.chart .chart__line { fill: none; stroke: var(--accent); stroke-width: 2; stroke-dasharray: 5 3; }
+.chart .chart__dot { fill: var(--panel); stroke: var(--accent); stroke-width: 2; }
+.chart-legend { display: flex; flex-wrap: wrap; gap: 1rem; margin: 0.5rem 0 0; padding: 0; list-style: none; font-size: 0.6875rem; color: var(--ink-2); }
+.chart-legend__swatch { display: inline-block; width: 1.4rem; height: 0.7rem; vertical-align: middle; margin-right: 0.35rem; }
+.chart-legend__swatch--col { background: var(--blue); }
+.chart-legend__swatch--line { height: 0; border-top: 2px dashed var(--accent); }
+ul.upcoming { list-style: none; margin: 0; padding: 0; }
+ul.upcoming li { display: flex; justify-content: space-between; gap: 1rem; padding: 0.45rem 0; border-bottom: 1px dashed var(--rule); font-size: 0.75rem; }
+ul.upcoming li:last-child { border-bottom: none; }
+ul.upcoming a { color: var(--ink); font-weight: 700; }
+ul.upcoming .upcoming__when { color: var(--ink-2); text-align: right; }
 
 /* ---------- motion ---------- */
 @keyframes blink { 50% { opacity: 0; } }

@@ -244,7 +244,7 @@ export function renderListPage(props: ListPageProps): string {
   ${renderTableSection(filtered, actionBase, filters, props.alertChannels)}`;
 
   return pageShell({
-    title: "DomainHunter — Dashboard",
+    title: "DomainHunter — Domínios",
     active: "domains",
     actionBase,
     body,

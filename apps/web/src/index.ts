@@ -39,6 +39,7 @@ import { renderNotificationsPage } from "./notifications-page.ts";
 import { renderPreferencesPage, rulesFromForm } from "./preferences-page.ts";
 import { renderRegisterForm, renderRegisterResult } from "./register-page.ts";
 import { renderSettingsPage } from "./settings-page.ts";
+import { renderStatsPage } from "./stats-page.ts";
 
 export interface WebAppOptions {
   api: DomainApiClient;
@@ -162,7 +163,7 @@ export function createWebApp(options: WebAppOptions): WebApp {
 
         if (method === "GET" && path === "/login") {
           if (authSecret == null) {
-            redirect(res, `${actionBase}/domains`);
+            redirect(res, `${actionBase}/`);
             return;
           }
           const rawNext = url.searchParams.get("next");
@@ -174,14 +175,14 @@ export function createWebApp(options: WebAppOptions): WebApp {
 
         if (method === "POST" && path === "/login") {
           if (authSecret == null) {
-            redirect(res, `${actionBase}/domains`);
+            redirect(res, `${actionBase}/`);
             return;
           }
           const form = await readFormBody(req);
           const password = form["password"] ?? "";
           const rawNext = form["next"] ?? "";
           const next =
-            rawNext !== "" && isSafeNextPath(rawNext) ? rawNext : "/domains";
+            rawNext !== "" && isSafeNextPath(rawNext) ? rawNext : "/";
           if (authPassword != null && passwordMatches(password, authPassword)) {
             res.setHeader(
               "set-cookie",
@@ -190,7 +191,7 @@ export function createWebApp(options: WebAppOptions): WebApp {
             redirect(res, `${actionBase}${next}`);
             return;
           }
-          const nextAfterError = next === "/domains" ? null : next;
+          const nextAfterError = next === "/" ? null : next;
           sendHtml(
             res,
             401,
@@ -210,7 +211,8 @@ export function createWebApp(options: WebAppOptions): WebApp {
         }
 
         if (method === "GET" && path === "/") {
-          redirect(res, `${actionBase}/domains`);
+          const stats = await options.api.getStats();
+          sendHtml(res, 200, renderStatsPage({ stats, actionBase }));
           return;
         }
 

@@ -59,6 +59,20 @@ function makeEvent(overrides: Partial<DomainEventDto> = {}): DomainEventDto {
 
 function makeApi(overrides: Partial<DomainApiClient> = {}): DomainApiClient {
   return {
+    async getStats() {
+      return {
+        generatedAt: FIXED_NOW,
+        totals: { domains: 1, active: 1, paused: 0, available: 0 },
+        byStatus: { REGISTERED: 1 },
+        byPhase: { A: 1, B: 0, C: 0, D: 0, E: 0 },
+        byPriority: { CRITICAL: 0, HIGH: 1, MEDIUM: 0, LOW: 0 },
+        byTag: [],
+        upcomingExpirations: [],
+        upcomingReleases: [],
+        expirationTimeline: [],
+        recentActivity: [],
+      };
+    },
     async listDomains() {
       return { domains: [makeWatch()] };
     },
@@ -229,12 +243,13 @@ async function postForm(
 }
 
 describe("web app routes", () => {
-  it("GET / redirects to /domains", async () => {
+  it("GET / renders the statistics dashboard", async () => {
     const { port, close } = await startApp(makeApi());
     try {
-      const { status, location } = await get(port, "/");
-      assert.equal(status, 303);
-      assert.equal(location, "/domains");
+      const { status, body } = await get(port, "/");
+      assert.equal(status, 200);
+      assert.match(body, /stats-totals/);
+      assert.match(body, /href="\/domains"[^>]*>Domínios/);
     } finally {
       await close();
     }
@@ -869,7 +884,7 @@ describe("auth (password gate)", () => {
     try {
       const login = await request(port, "/login", loginForm("s3cr3t"));
       assert.equal(login.status, 303);
-      assert.equal(login.location, "/domains");
+      assert.equal(login.location, "/");
       const cookie = login.setCookie;
       assert.ok(cookie != null);
       assert.ok(cookie.startsWith("domainhunter_session="));

@@ -256,3 +256,17 @@ test("preferences client calls the endpoints with the right verbs and bodies", a
   );
   assert.deepEqual(calls[1]?.body, { preferences: [rule] });
 });
+
+test("getStats requests GET /stats and returns the payload", async () => {
+  let requested = "";
+  const client = createApiClient({
+    baseUrl: "http://api.test/",
+    fetchImpl: async (url) => {
+      requested = String(url);
+      return jsonResponse({ generatedAt: "2026-08-11T12:00:00.000Z", totals: { domains: 3 } });
+    },
+  });
+  const stats = await client.getStats();
+  assert.equal(requested, "http://api.test/stats");
+  assert.equal(stats.totals.domains, 3);
+});
