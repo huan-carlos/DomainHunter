@@ -38,3 +38,5 @@ export {
 export { MIGRATIONS, runMigrations, type Migration } from "./db/migrations.ts";
 export { now, toJson, fromJson } from "./db/helpers.ts";
 export { uuidv7 } from "./uuid.ts";
+export * from "./notification-preferences/preferences.ts";
+export * from "./notification-preferences/preference-repository.ts";

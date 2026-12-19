@@ -62,6 +62,23 @@ export const MIGRATIONS: readonly Migration[] = [
       db.exec("CREATE INDEX IF NOT EXISTS idx_domain_watch_tags_tag ON domain_watch_tags(tag_id)");
     },
   },
+  {
+    version: 4,
+    name: "notification_preferences",
+    up: (db) => {
+      db.exec(`CREATE TABLE IF NOT EXISTS notification_preferences (
+        id TEXT PRIMARY KEY,
+        domain_watch_id TEXT REFERENCES domain_watches(id) ON DELETE CASCADE,
+        event_type TEXT NOT NULL,
+        channel TEXT NOT NULL,
+        enabled INTEGER NOT NULL CHECK (enabled IN (0, 1))
+      )`);
+      // NULL domain_watch_id (global default) must also be unique, and plain
+      // UNIQUE treats NULLs as distinct, so index the COALESCEd value.
+      db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS uq_notification_preferences_scope
+        ON notification_preferences(COALESCE(domain_watch_id, ''), event_type, channel)`);
+    },
+  },
 ];
 
 function currentVersion(db: DatabaseSync): number {
