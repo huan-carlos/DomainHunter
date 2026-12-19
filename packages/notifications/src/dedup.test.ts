@@ -56,3 +56,33 @@ describe("timeBucket", () => {
     );
   });
 });
+
+describe("computeDedupKey with expiration notice lead time", () => {
+  const base = {
+    domainWatchId: "watch-1",
+    eventType: "DOMAIN_APPROACHING_EXPIRATION",
+    occurredAt: "2026-08-11T12:34:56.000Z",
+    expirationAt: "2026-11-09T00:00:00.000Z",
+  };
+
+  it("differs per lead time", () => {
+    assert.notEqual(
+      computeDedupKey({ ...base, noticeDays: 30 }),
+      computeDedupKey({ ...base, noticeDays: 7 }),
+    );
+  });
+
+  it("is stable for the same lead time even on a different day (one per cycle)", () => {
+    assert.equal(
+      computeDedupKey({ ...base, noticeDays: 30 }),
+      computeDedupKey({ ...base, noticeDays: 30, occurredAt: "2026-09-01T00:00:00.000Z" }),
+    );
+  });
+
+  it("differs per expiration cycle (after renewal)", () => {
+    assert.notEqual(
+      computeDedupKey({ ...base, noticeDays: 30 }),
+      computeDedupKey({ ...base, noticeDays: 30, expirationAt: "2027-11-09T00:00:00.000Z" }),
+    );
+  });
+});

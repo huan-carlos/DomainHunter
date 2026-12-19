@@ -73,6 +73,21 @@ export function channelsForPriority(priority: string | null): NotificationChanne
   return ["email", "dashboard"];
 }
 
+/** Lead time and expiration cycle carried in the evidence of an approaching-expiration event. */
+function noticeInfo(event: DomainEvent): { noticeDays?: number; expirationAt?: string } {
+  if (event.type !== "DOMAIN_APPROACHING_EXPIRATION") return {};
+  try {
+    const evidence = JSON.parse(event.evidenceJson) as { noticeDays?: unknown; expirationAt?: unknown };
+    if (typeof evidence.noticeDays !== "number") return {};
+    return {
+      noticeDays: evidence.noticeDays,
+      ...(typeof evidence.expirationAt === "string" ? { expirationAt: evidence.expirationAt } : {}),
+    };
+  } catch {
+    return {};
+  }
+}
+
 export function createNotificationService(deps: NotificationServiceDeps): NotificationService {
   const clock = deps.clock ?? (() => new Date().toISOString());
   const maxAttempts = deps.maxAttempts ?? 3;
@@ -89,6 +104,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
       eventType: event.type,
       occurredAt: event.occurredAt,
       bucketMs,
+      ...noticeInfo(event),
     });
     const existing = deps.notifications.findByDedupKey(channel, dedupKey);
     if (existing) return null;

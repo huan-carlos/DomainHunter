@@ -247,3 +247,33 @@ describe("createNotificationService.dispatchPendingEmail", () => {
     assert.deepEqual(summary, { attempted: 0, sent: 0, failed: 0, errors: [] });
   });
 });
+
+describe("expiration notice lead times", () => {
+  function approaching(db: DatabaseSync, watchId: string, noticeDays: number, occurredAt: string) {
+    return new SqliteDomainEventRepository(db).create({
+      domainWatchId: watchId,
+      type: "DOMAIN_APPROACHING_EXPIRATION",
+      source: "isavail",
+      sourceVersion: "isavail@v1",
+      occurredAt,
+      previousValue: "REGISTERED",
+      newValue: "EXPIRATION_APPROACHING",
+      evidenceJson: JSON.stringify({ noticeDays, expirationAt: "2026-11-09T00:00:00.000Z" }),
+      priority: "MEDIUM",
+    });
+  }
+
+  it("fires at most one notice per lead time and expiration cycle", () => {
+    const db = createInMemoryDatabase();
+    migrate(db);
+    const { watch } = seed(db);
+    const service = makeService(db);
+
+    const first = service.processEvent(watch, approaching(db, watch.id, 30, "2026-10-10T00:00:00.000Z"));
+    assert.equal(first.length, 1); // dashboard only (no email provider)
+    const again = service.processEvent(watch, approaching(db, watch.id, 30, "2026-10-12T00:00:00.000Z"));
+    assert.equal(again.length, 0);
+    const other = service.processEvent(watch, approaching(db, watch.id, 7, "2026-11-02T00:00:00.000Z"));
+    assert.equal(other.length, 1);
+  });
+});
