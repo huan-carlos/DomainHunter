@@ -83,8 +83,14 @@ O servidor e o worker usam o mesmo caminho padrão para o banco local. No Docker
 | `DOMAINHUNTER_POLL_MS` | Intervalo de consulta da fila pelo worker; padrão 5000 ms |
 | `DOMAINHUNTER_NOTIFICATION_EMAIL_TO` | Destinatário dos alertas por e-mail |
 | `DOMAINHUNTER_SMTP_*` | Configuração SMTP para envio por e-mail; sem host, os alertas ficam apenas no painel |
+| `NTFY_URL`, `NTFY_TOPIC` | Canal ntfy (obrigatórias); autenticação opcional por `NTFY_TOKEN` (Bearer) ou `NTFY_USER` e `NTFY_PASSWORD` (Basic) |
+| `DISCORD_WEBHOOK_URL` | Canal Discord: URL do webhook do canal |
+| `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | Canal Telegram (ambas obrigatórias), via `sendMessage` da Bot API |
+| `APPRISE_API_URL`, `APPRISE_URLS` ou `APPRISE_KEY` | Canal Apprise: endereço da API REST e as URLs de destino (separadas por vírgula) ou a chave de configuração; `APPRISE_TAG` é opcional |
 | `WEB_PORT` | Porta local publicada pelo Docker Compose; padrão 6645 |
 | `REGISTRO_BR_URL` | Endereço do Registro.br usado pelo painel |
+
+Cada canal de webhook (ntfy, Discord, Telegram e Apprise) só é ativado quando todas as suas variáveis obrigatórias estão presentes; os demais são ignorados sem erro. Eles recebem os mesmos alertas do e-mail (prioridade acima de baixa), com deduplicação e nova tentativa independentes por canal, de modo que a falha de um não afeta os outros. Cada requisição tem limite de 10 s; respostas HTTP 4xx (exceto 429) são falhas definitivas, e 429 e 5xx são tentadas novamente. Tokens e URLs de webhook nunca são registrados nas mensagens de erro.
 
 O painel armazena um e-mail de alerta e a antecedência de aviso de expiração. O envio pelo worker depende da configuração SMTP e de `DOMAINHUNTER_NOTIFICATION_EMAIL_TO` no ambiente.
 

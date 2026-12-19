@@ -59,6 +59,19 @@ services:
       DOMAINHUNTER_SMTP_USER: ${DOMAINHUNTER_SMTP_USER:-}
       DOMAINHUNTER_SMTP_PASS: ${DOMAINHUNTER_SMTP_PASS:-}
       DOMAINHUNTER_SMTP_FROM: ${DOMAINHUNTER_SMTP_FROM:-}
+      # Canais de webhook opcionais: descomente e preencha para ativar.
+      # NTFY_URL: ${NTFY_URL:-}
+      # NTFY_TOPIC: ${NTFY_TOPIC:-}
+      # NTFY_TOKEN: ${NTFY_TOKEN:-}
+      # NTFY_USER: ${NTFY_USER:-}
+      # NTFY_PASSWORD: ${NTFY_PASSWORD:-}
+      # DISCORD_WEBHOOK_URL: ${DISCORD_WEBHOOK_URL:-}
+      # TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      # TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+      # APPRISE_API_URL: ${APPRISE_API_URL:-}
+      # APPRISE_URLS: ${APPRISE_URLS:-}
+      # APPRISE_KEY: ${APPRISE_KEY:-}
+      # APPRISE_TAG: ${APPRISE_TAG:-}
     volumes:
       - domainhunter-data:/data
     depends_on:
