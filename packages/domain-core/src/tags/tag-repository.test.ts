@@ -32,7 +32,7 @@ describe("normalizeNotes", () => {
     assert.equal(normalizeNotes(null), null);
     assert.equal(normalizeNotes("   "), null);
     assert.equal(normalizeNotes("ok"), "ok");
-    assert.equal(normalizeNotes("a".repeat(MAX_NOTES_LENGTH)).length, 2000);
+    assert.equal(normalizeNotes("a".repeat(MAX_NOTES_LENGTH))?.length, 2000);
   });
   it("rejects longer or non-string", () => {
     assert.throws(() => normalizeNotes("a".repeat(2001)), TagValidationError);

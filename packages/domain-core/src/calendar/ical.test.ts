@@ -31,6 +31,7 @@ function watch(overrides: Partial<DomainWatch> = {}): DomainWatch {
     phase: "A",
     clientVersions: null,
     deletedAt: null,
+    notes: null,
     ...overrides,
   };
 }
