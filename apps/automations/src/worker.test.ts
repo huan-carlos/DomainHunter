@@ -126,6 +126,55 @@ describe("createWorker notification hook (LEX-27)", () => {
   });
 });
 
+describe("webhook dispatch in the worker tick", () => {
+  it("delivers pending webhook notifications on tick", async () => {
+    const db = createInMemoryDatabase();
+    migrate(db);
+    const watches = new SqliteDomainWatchRepository(db);
+    const events = new SqliteDomainEventRepository(db);
+    const watch = watches.create({
+      domain: "webhook.com.br",
+      userId: null,
+      status: "AVAILABLE",
+      priority: "CRITICAL",
+      nextCheckAt: "2026-08-11T12:00:00.000Z",
+    });
+    const event = events.create({
+      domainWatchId: watch.id,
+      type: "DOMAIN_AVAILABLE",
+      source: "isavail",
+      sourceVersion: "isavail@v1",
+      occurredAt: "2026-08-11T12:00:00.000Z",
+      previousValue: "REGISTERED",
+      newValue: "AVAILABLE",
+      evidenceJson: "{}",
+      priority: "CRITICAL",
+    });
+    const sent: string[] = [];
+    const notifications = createNotificationService({
+      notifications: new SqliteNotificationRepository(db),
+      events,
+      watches,
+      webhooks: [{ channel: "ntfy", send: async (m) => void sent.push(m.title) }],
+      clock: () => "2026-08-11T12:00:00.000Z",
+    });
+    notifications.processEvent(watch, event);
+    const worker = createWorker(
+      { databasePath: ":memory:", pollIntervalMs: 1_000_000, workerId: "worker-webhook" },
+      {
+        jobs: new SqliteScheduledJobRepository(db),
+        notifications,
+        clock: () => "2026-08-11T12:00:00.000Z",
+      },
+    );
+    worker.start();
+    await worker.stop();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(sent.length, 1);
+    assert.match(sent[0] ?? "", /webhook\.com\.br/);
+  });
+});
+
 describe("createWorker", () => {
   it("claims a due pending job and marks it succeeded on tick", async () => {
     const db = createInMemoryDatabase();

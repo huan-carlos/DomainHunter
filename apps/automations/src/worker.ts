@@ -23,6 +23,7 @@ import {
   createNotificationService,
   smtpConfigFromEnv,
   SmtpEmailProvider,
+  webhookProvidersFromEnv,
   type NotificationService,
 } from "@domainhunter/notifications";
 import { runReleaseScan } from "./release-scan.ts";
@@ -57,7 +58,8 @@ export interface WorkerDeps {
 
 /**
  * Build the default notification service: SMTP provider from env (RNF-009);
- * falls back to dashboard-only when SMTP is not configured.
+ * webhook channels from env (only those fully configured); falls back to
+ * dashboard-only when nothing is configured.
  */
 function defaultNotificationService(db: Database, clock: () => string): NotificationService {
   const config = smtpConfigFromEnv(process.env);
@@ -68,6 +70,7 @@ function defaultNotificationService(db: Database, clock: () => string): Notifica
     events: new SqliteDomainEventRepository(db),
     watches: new SqliteDomainWatchRepository(db),
     email,
+    webhooks: webhookProvidersFromEnv(process.env),
     ...(emailTo != null && emailTo.length > 0 ? { emailTo } : {}),
     clock,
   });
@@ -188,6 +191,9 @@ export function createWorker(options: WorkerOptions, deps: WorkerDeps = {}): Wor
     // job queue (LEX-27, plan §9): a delivery failure never blocks
     // monitoring and vice-versa.
     await notifications.dispatchPendingEmail(dispatchEmailLimit);
+    // Webhook channels (ntfy, Discord, Telegram, Apprise) have their own
+    // per-channel retry; a failing channel never affects the others.
+    await notifications.dispatchPendingWebhooks(dispatchEmailLimit);
   }
 
   return {
