@@ -183,6 +183,11 @@ export function renderListPage(props: ListPageProps): string {
   </header>
   ${notices}
   <p class="calendar-export"><a class="button button--ghost" data-testid="calendar-export" href="${escapeHtml(actionBase)}/calendar.ics">Exportar calendário (.ics)</a></p>
+  <p class="calendar-export">
+    <a class="button button--ghost" data-testid="import-link" href="${escapeHtml(actionBase)}/domains/import">Importar</a>
+    <a class="button button--ghost" data-testid="export-csv" href="${escapeHtml(actionBase)}/domains/export?format=csv">Exportar CSV</a>
+    <a class="button button--ghost" data-testid="export-json" href="${escapeHtml(actionBase)}/domains/export?format=json">Exportar JSON</a>
+  </p>
   ${renderFilterBar(filters, actionBase)}
   <p class="summary" data-testid="summary">${filtered.length} de ${domains.length} domínio(s) monitorados</p>
   ${renderTable(filtered, actionBase, filters)}`;

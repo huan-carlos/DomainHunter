@@ -184,3 +184,31 @@ test("saveSettings PUTs the settings payload (RF-021)", async () => {
   assert.deepEqual(result.expirationNoticeDays, [15]);
   assert.equal((body as { notificationEmail: string }).notificationEmail, "alertas@exemplo.com.br");
 });
+
+test("importDomains posts the raw body with its content type", async () => {
+  const client = createApiClient({
+    baseUrl: "http://api.test",
+    fetchImpl: async (url, init) => {
+      assert.equal(String(url), "http://api.test/domains/import");
+      assert.equal(init?.method, "POST");
+      assert.equal(new Headers(init?.headers).get("content-type"), "text/csv");
+      assert.equal(init?.body, "domain\na.com.br\n");
+      return jsonResponse({ results: [{ domain: "a.com.br", status: "created", id: "1", line: 2 }] });
+    },
+  });
+  const { results } = await client.importDomains("domain\na.com.br\n", "text/csv");
+  assert.equal(results[0]?.status, "created");
+});
+
+test("exportDomains returns the raw text and maps failures to ApiError", async () => {
+  const ok = createApiClient({
+    baseUrl: "http://api.test",
+    fetchImpl: async (url) => {
+      assert.equal(String(url), "http://api.test/domains/export?format=json");
+      return new Response("[]", { status: 200 });
+    },
+  });
+  assert.equal(await ok.exportDomains("json"), "[]");
+  const bad = createApiClient({ baseUrl: "http://api.test", fetchImpl: async () => new Response("x", { status: 500 }) });
+  await assert.rejects(() => bad.exportDomains("csv"), ApiError);
+});

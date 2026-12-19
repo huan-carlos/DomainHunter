@@ -94,6 +94,15 @@ export type RegisterDomainOutcome =
   | { kind: "created"; result: RegisterDomainResult }
   | { kind: "already_watched"; domain: string; watch: DomainWatchDto };
 
+/** One item of an import/batch report. */
+export interface ImportResultDto {
+  domain: string;
+  status: "created" | "duplicate" | "invalid";
+  id?: string;
+  error?: string;
+  line?: number;
+}
+
 export interface DomainApiClient {
   listDomains(): Promise<{ domains: DomainWatchDto[] }>;
   getDomain(id: string): Promise<DomainWatchDto>;
@@ -107,6 +116,10 @@ export interface DomainApiClient {
   clearNotifications(): Promise<{ cleared: number }>;
   /** iCalendar export (`GET /calendar.ics`), optionally for a single domain. */
   getCalendar(domainId?: string): Promise<string>;
+  /** `POST /domains/import` with a raw CSV or JSON body. */
+  importDomains(body: string, contentType: "text/csv" | "application/json"): Promise<{ results: ImportResultDto[] }>;
+  /** `GET /domains/export` as raw text. */
+  exportDomains(format: "csv" | "json"): Promise<string>;
   getSettings(): Promise<NotificationSettingsDto>;
   saveSettings(patch: { notificationEmail?: string | null; expirationNoticeDays?: number[] }): Promise<NotificationSettingsDto>;
 }
@@ -251,6 +264,24 @@ export function createApiClient(options: ApiClientOptions): DomainApiClient {
       let res: Response;
       try {
         res = await doFetch(`${base}/calendar.ics${query}`);
+      } catch (error) {
+        throw new ApiError(0, error instanceof Error ? error.message : "network error", "network_error");
+      }
+      const text = await res.text();
+      if (!res.ok) throw new ApiError(res.status, `request failed with status ${res.status}`);
+      return text;
+    },
+    async importDomains(body, contentType) {
+      return request<{ results: ImportResultDto[] }>(`/domains/import`, {
+        method: "POST",
+        headers: { "content-type": contentType },
+        body,
+      });
+    },
+    async exportDomains(format) {
+      let res: Response;
+      try {
+        res = await doFetch(`${base}/domains/export?format=${format}`);
       } catch (error) {
         throw new ApiError(0, error instanceof Error ? error.message : "network error", "network_error");
       }

@@ -551,6 +551,18 @@ dl.detail > :last-child { border-bottom: none; }
   border-radius: 0;
   background: transparent;
 }
+.field textarea {
+  font-family: var(--font-mono, monospace);
+  font-size: 0.8rem;
+  color: var(--ink);
+  width: 100%;
+  min-height: 10rem;
+  padding: 0.5rem;
+  border: 2px solid var(--ink);
+  border-radius: 0;
+  background: transparent;
+}
+.field textarea:focus { border-color: var(--accent); outline: none; }
 .field input::placeholder { color: var(--ink-3); }
 .field input:focus { border-bottom-color: var(--accent); }
 .field-error { color: var(--accent); font-size: 0.75rem; font-weight: 700; margin-top: 0.35rem; }

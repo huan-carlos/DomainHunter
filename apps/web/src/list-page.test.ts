@@ -217,3 +217,10 @@ test("renderListPage links to the calendar export", () => {
   const html = renderListPage({ domains: [watch({})], actionBase: "/app" });
   assert.match(html, /href="\/app\/calendar\.ics"[^>]*>Exportar calendário \(\.ics\)/);
 });
+
+test("renderListPage links to import and export", () => {
+  const html = renderListPage({ domains: [], actionBase: "/app" });
+  assert.match(html, /href="\/app\/domains\/import"/);
+  assert.match(html, /href="\/app\/domains\/export\?format=csv"/);
+  assert.match(html, /href="\/app\/domains\/export\?format=json"/);
+});

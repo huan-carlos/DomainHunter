@@ -32,6 +32,7 @@ import { renderErrorPage } from "./design-system.ts";
 import { parseFilters } from "./domains.ts";
 import { renderDomainPage } from "./domain-page.ts";
 import { renderListPage } from "./list-page.ts";
+import { renderImportPage, toImportCsv } from "./import-page.ts";
 import { renderLoginPage } from "./login-page.ts";
 import { parseNoticeDays } from "./notice-days.ts";
 import { renderNotificationsPage } from "./notifications-page.ts";
@@ -70,15 +71,18 @@ function redirect(res: ServerResponse, location: string): void {
   res.end();
 }
 
+const MAX_IMPORT_FORM_BYTES = 3 * 1024 * 1024;
+
 async function readFormBody(
   req: IncomingMessage,
+  maxBytes: number = MAX_BODY_BYTES,
 ): Promise<Record<string, string>> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     size += buffer.length;
-    if (size > MAX_BODY_BYTES) {
+    if (size > maxBytes) {
       const error = new Error("body too large");
       Object.assign(error, { code: "BODY_TOO_LARGE" });
       throw error;
@@ -185,6 +189,75 @@ export function createWebApp(options: WebAppOptions): WebApp {
 
         if (method === "GET" && path === "/domains/new") {
           sendHtml(res, 200, renderRegisterForm({ actionBase }));
+          return;
+        }
+
+        if (method === "GET" && path === "/domains/import") {
+          sendHtml(res, 200, renderImportPage({ actionBase }));
+          return;
+        }
+
+        if (method === "POST" && path === "/domains/import") {
+          let value = "";
+          try {
+            const form = await readFormBody(req, MAX_IMPORT_FORM_BYTES);
+            value = form["list"] ?? "";
+          } catch {
+            sendHtml(
+              res,
+              413,
+              renderImportPage({ actionBase, error: "Arquivo grande demais (máximo 1 MB)." }),
+            );
+            return;
+          }
+          if (value.trim() === "") {
+            sendHtml(
+              res,
+              400,
+              renderImportPage({ actionBase, value, error: "Cole uma lista ou carregue um arquivo." }),
+            );
+            return;
+          }
+          const { csv, headerAdded } = toImportCsv(value);
+          try {
+            const { results } = await options.api.importDomains(csv, "text/csv");
+            sendHtml(
+              res,
+              200,
+              renderImportPage({ actionBase, value, results, lineOffset: headerAdded ? 1 : 0 }),
+            );
+          } catch (error) {
+            const message =
+              error instanceof ApiError
+                ? error.message
+                : "Não foi possível importar os domínios. Tente novamente.";
+            sendHtml(
+              res,
+              error instanceof ApiError && error.status >= 400 && error.status < 500 ? 400 : 502,
+              renderImportPage({ actionBase, value, error: message }),
+            );
+          }
+          return;
+        }
+
+        if (method === "GET" && path === "/domains/export") {
+          const format = url.searchParams.get("format") === "json" ? "json" : "csv";
+          try {
+            const body = await options.api.exportDomains(format);
+            res.writeHead(200, {
+              "content-type":
+                format === "csv" ? "text/csv; charset=utf-8" : "application/json; charset=utf-8",
+              "content-disposition": `attachment; filename="domainhunter-domains.${format}"`,
+              connection: "close",
+            });
+            res.end(body);
+          } catch {
+            sendHtml(
+              res,
+              502,
+              renderErrorPage("Exportação indisponível", "Não foi possível exportar os domínios."),
+            );
+          }
           return;
         }
 

@@ -2,8 +2,8 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer, type Server } from "node:http";
+import { ApiError, type DomainApiClient } from "./api.ts";
 import type {
-  DomainApiClient,
   DomainEventDto,
   DomainWatchDto,
   RegisterDomainOutcome,
@@ -98,6 +98,20 @@ function makeApi(overrides: Partial<DomainApiClient> = {}): DomainApiClient {
     async getCalendar(domainId?: string) {
       return `BEGIN:VCALENDAR\r\nX-TEST:${domainId ?? "all"}\r\nEND:VCALENDAR\r\n`;
     },
+    async importDomains(body) {
+      const lines = body.split("\n").slice(1).filter((l) => l.trim() !== "");
+      return {
+        results: lines.map((l, i) => ({
+          domain: l.replace(/"/g, ""),
+          status: "created" as const,
+          id: `id-${i}`,
+          line: i + 2,
+        })),
+      };
+    },
+    async exportDomains(format) {
+      return format === "csv" ? "domain\r\nx.com.br\r\n" : "[]";
+    },
     async saveSettings(patch) {
       return {
         notificationEmail: patch.notificationEmail ?? null,
@@ -133,8 +147,9 @@ function notificationDto(
 
 async function startApp(
   api: DomainApiClient,
+  extra: { authPassword?: string } = {},
 ): Promise<{ server: Server; port: number; close: () => Promise<void> }> {
-  const app = createWebApp({ api, actionBase: "" });
+  const app = createWebApp({ api, actionBase: "", ...extra });
   const server = createServer(app.handle);
   server.listen(0);
   await once(server, "listening");
@@ -874,6 +889,91 @@ describe("calendar export route", () => {
     try {
       const res = await fetch(`http://127.0.0.1:${port}/calendar.ics`);
       assert.equal(res.status, 502);
+    } finally {
+      await close();
+    }
+  });
+});
+
+describe("import/export routes", () => {
+  it("GET /domains/import renders the page and requires a session", async () => {
+    const { port, close } = await startApp(makeApi(), { authPassword: "s3" });
+    try {
+      const anon = await fetch(`http://127.0.0.1:${port}/domains/import`, { redirect: "manual" });
+      assert.equal(anon.status, 303);
+    } finally {
+      await close();
+    }
+    const open = await startApp(makeApi());
+    try {
+      const res = await fetch(`http://127.0.0.1:${open.port}/domains/import`);
+      assert.equal(res.status, 200);
+      assert.match(await res.text(), /data-testid="import-form"/);
+    } finally {
+      await open.close();
+    }
+  });
+
+  it("POST /domains/import converts a pasted list to CSV and shows the report", async () => {
+    let received = "";
+    const { port, close } = await startApp(
+      makeApi({
+        async importDomains(body, type) {
+          received = `${type}|${body}`;
+          return { results: [{ domain: "a.com.br", status: "created", id: "1", line: 2 }, { domain: "zz", status: "invalid", error: "ruim", line: 3 }] };
+        },
+      }),
+    );
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/domains/import`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ list: "a.com.br\nzz\n" }),
+      });
+      assert.equal(res.status, 200);
+      const html = await res.text();
+      assert.equal(received, 'text/csv|domain\n"a.com.br"\n"zz"\n');
+      assert.match(html, /data-testid="import-report"/);
+      assert.match(html, /ruim/);
+    } finally {
+      await close();
+    }
+  });
+
+  it("POST /domains/import rejects an empty list and surfaces API errors", async () => {
+    const { port, close } = await startApp(
+      makeApi({
+        async importDomains() {
+          throw new ApiError(400, "CSV precisa do cabeçalho 'domain'", "invalid_import");
+        },
+      }),
+    );
+    try {
+      const post = (list: string) =>
+        fetch(`http://127.0.0.1:${port}/domains/import`, {
+          method: "POST",
+          headers: { "content-type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({ list }),
+        });
+      assert.equal((await post("  ")).status, 400);
+      const res = await post("a.com.br");
+      assert.equal(res.status, 400);
+      assert.match(await res.text(), /cabeçalho/);
+    } finally {
+      await close();
+    }
+  });
+
+  it("GET /domains/export proxies csv and json as attachments", async () => {
+    const { port, close } = await startApp(makeApi());
+    try {
+      const csv = await fetch(`http://127.0.0.1:${port}/domains/export`);
+      assert.equal(csv.headers.get("content-type"), "text/csv; charset=utf-8");
+      assert.match(csv.headers.get("content-disposition") ?? "", /attachment; filename="domainhunter-domains\.csv"/);
+      assert.match(await csv.text(), /x\.com\.br/);
+      const json = await fetch(`http://127.0.0.1:${port}/domains/export?format=json`);
+      assert.match(json.headers.get("content-type") ?? "", /application\/json/);
+      assert.equal(await json.text(), "[]");
     } finally {
       await close();
     }
