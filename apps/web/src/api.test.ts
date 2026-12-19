@@ -227,3 +227,32 @@ test("updateDomainDetails PATCHes tags and notes", async () => {
   await client.updateDomainDetails("w 1", { tags: ["a"], notes: null });
   assert.deepEqual(body, { tags: ["a"], notes: null });
 });
+
+test("preferences client calls the endpoints with the right verbs and bodies", async () => {
+  const calls: { url: string; method: string; body: unknown }[] = [];
+  const matrix = { channels: ["dashboard"], preferences: [] };
+  const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+    calls.push({ url, method: init.method ?? "GET", body: init.body ? JSON.parse(String(init.body)) : null });
+    return new Response(JSON.stringify(url.endsWith("/bulk") ? { applied: 1, unknown: [] } : matrix), { status: 200 });
+  }) as unknown as typeof fetch;
+  const api = createApiClient({ baseUrl: "http://api", fetchImpl });
+  const rule = { eventType: "DOMAIN_RENEWED", channel: "email", enabled: false };
+  await api.getNotificationPreferences();
+  await api.saveNotificationPreferences([rule]);
+  await api.getDomainNotificationPreferences("a b");
+  await api.saveDomainNotificationPreferences("a b", [rule]);
+  await api.resetDomainNotificationPreferences("a b");
+  await api.bulkSetNotificationPreference({ domainIds: ["x"], ...rule });
+  assert.deepEqual(
+    calls.map((c) => `${c.method} ${c.url}`),
+    [
+      "GET http://api/notification-preferences",
+      "PUT http://api/notification-preferences",
+      "GET http://api/domains/a%20b/notification-preferences",
+      "PUT http://api/domains/a%20b/notification-preferences",
+      "DELETE http://api/domains/a%20b/notification-preferences",
+      "POST http://api/notification-preferences/bulk",
+    ],
+  );
+  assert.deepEqual(calls[1]?.body, { preferences: [rule] });
+});

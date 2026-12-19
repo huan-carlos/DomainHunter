@@ -103,3 +103,46 @@ export function statusLabel(status: string): string {
 export function priorityLabel(priority: string): string {
   return PRIORITY_LABELS[priority as WatchPriority] ?? priority;
 }
+
+/** Single source of Portuguese names for domain event types (timeline, notifications, preferences). */
+export const EVENT_TYPE_LABELS: Record<string, string> = {
+  DOMAIN_CREATED_MONITOR: "Monitoramento iniciado",
+  DOMAIN_STATUS_CHANGED: "Estado alterado",
+  DOMAIN_RENEWED: "Renovação detectada",
+  DOMAIN_EXPIRATION_CHANGED: "Expiração alterada",
+  DOMAIN_APPROACHING_EXPIRATION: "Expiração próxima",
+  DOMAIN_POST_EXPIRATION: "Entrou em pós-expiração",
+  DOMAIN_RELEASE_DETECTED: "Liberação detectada",
+  DOMAIN_ENTERED_RELEASE: "Em processo de liberação",
+  CANDIDATURE_WINDOW_OPEN: "Janela de candidatura aberta",
+  CANDIDATURE_WINDOW_CLOSED: "Janela de candidatura fechada",
+  COMPETITIVE_PROCESS_DETECTED: "Processo competitivo detectado",
+  RELEASE_RESULT_PUBLISHED: "Resultado da liberação publicado",
+  DOMAIN_AVAILABLE: "Disponível para registro",
+  DOMAIN_UNAVAILABLE: "Indisponível",
+  CHECK_SUCCEEDED: "Consulta bem-sucedida",
+  CHECK_FAILED: "Falha de consulta",
+  NOTIFICATION_SENT: "Notificação enviada",
+  EXPIRATION_APPROACHING: "Expiração próxima",
+  RELEASE_DETECTED: "Liberação detectada",
+  RELEASE_CANDIDATURE_OPEN: "Candidatura aberta",
+  RELEASE_COMPETITIVE: "Liberação competitiva",
+  RELEASE_CLOSED: "Liberação encerrada",
+};
+
+export function eventTypeLabel(eventType: string): string {
+  return EVENT_TYPE_LABELS[eventType] ?? eventType.replaceAll("_", " ").toLowerCase();
+}
+
+export const CHANNEL_LABELS: Record<string, string> = {
+  dashboard: "Painel",
+  email: "E-mail",
+  ntfy: "ntfy",
+  discord: "Discord",
+  telegram: "Telegram",
+  apprise: "Apprise",
+};
+
+export function channelLabel(channel: string): string {
+  return CHANNEL_LABELS[channel] ?? channel;
+}

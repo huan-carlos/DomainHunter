@@ -80,6 +80,27 @@ export interface NotificationSettingsDto {
   expirationNoticeDays: number[];
 }
 
+/** One cell of the event x channel matrix (`GET /notification-preferences`). */
+export interface PreferenceCellDto {
+  eventType: string;
+  channel: string;
+  enabled: boolean;
+  /** True when the value comes from the level above (global default or system default). */
+  inherited: boolean;
+}
+
+export interface PreferenceMatrixDto {
+  /** Channels active in this instance. */
+  channels: string[];
+  preferences: PreferenceCellDto[];
+}
+
+export interface PreferenceRuleDto {
+  eventType: string;
+  channel: string;
+  enabled: boolean;
+}
+
 /** Source-level outcome of the initial check (LEX-20 diagnostic). */
 export interface InitialCheckDto {
   succeeded: boolean;
@@ -124,6 +145,17 @@ export interface DomainApiClient {
   importDomains(body: string, contentType: "text/csv" | "application/json"): Promise<{ results: ImportResultDto[] }>;
   /** `GET /domains/export` as raw text. */
   exportDomains(format: "csv" | "json"): Promise<string>;
+  getNotificationPreferences(): Promise<PreferenceMatrixDto>;
+  saveNotificationPreferences(rules: PreferenceRuleDto[]): Promise<PreferenceMatrixDto>;
+  getDomainNotificationPreferences(id: string): Promise<PreferenceMatrixDto>;
+  saveDomainNotificationPreferences(id: string, rules: PreferenceRuleDto[]): Promise<PreferenceMatrixDto>;
+  resetDomainNotificationPreferences(id: string): Promise<PreferenceMatrixDto>;
+  bulkSetNotificationPreference(input: {
+    domainIds: string[];
+    eventType: string;
+    channel: string;
+    enabled: boolean;
+  }): Promise<{ applied: number; unknown: string[] }>;
   getSettings(): Promise<NotificationSettingsDto>;
   saveSettings(patch: { notificationEmail?: string | null; expirationNoticeDays?: number[] }): Promise<NotificationSettingsDto>;
 }
@@ -298,6 +330,35 @@ export function createApiClient(options: ApiClientOptions): DomainApiClient {
       const text = await res.text();
       if (!res.ok) throw new ApiError(res.status, `request failed with status ${res.status}`);
       return text;
+    },
+    async getNotificationPreferences() {
+      return request<PreferenceMatrixDto>(`/notification-preferences`);
+    },
+    async saveNotificationPreferences(rules) {
+      return request<PreferenceMatrixDto>(`/notification-preferences`, {
+        method: "PUT",
+        body: JSON.stringify({ preferences: rules }),
+      });
+    },
+    async getDomainNotificationPreferences(id) {
+      return request<PreferenceMatrixDto>(`/domains/${encodeURIComponent(id)}/notification-preferences`);
+    },
+    async saveDomainNotificationPreferences(id, rules) {
+      return request<PreferenceMatrixDto>(`/domains/${encodeURIComponent(id)}/notification-preferences`, {
+        method: "PUT",
+        body: JSON.stringify({ preferences: rules }),
+      });
+    },
+    async resetDomainNotificationPreferences(id) {
+      return request<PreferenceMatrixDto>(`/domains/${encodeURIComponent(id)}/notification-preferences`, {
+        method: "DELETE",
+      });
+    },
+    async bulkSetNotificationPreference(input) {
+      return request<{ applied: number; unknown: string[] }>(`/notification-preferences/bulk`, {
+        method: "POST",
+        body: JSON.stringify(input),
+      });
     },
     async getSettings() {
       return request<NotificationSettingsDto>(`/settings`);

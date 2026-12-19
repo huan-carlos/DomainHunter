@@ -95,6 +95,24 @@ function makeApi(overrides: Partial<DomainApiClient> = {}): DomainApiClient {
     async clearNotifications() {
       return { cleared: 0 };
     },
+    async getNotificationPreferences() {
+      return makeMatrix();
+    },
+    async saveNotificationPreferences() {
+      return makeMatrix();
+    },
+    async getDomainNotificationPreferences() {
+      return makeMatrix();
+    },
+    async saveDomainNotificationPreferences() {
+      return makeMatrix();
+    },
+    async resetDomainNotificationPreferences() {
+      return makeMatrix();
+    },
+    async bulkSetNotificationPreference(input) {
+      return { applied: input.domainIds.length, unknown: [] };
+    },
     async getSettings() {
       return { notificationEmail: null, expirationNoticeDays: [90, 30, 7, 2] };
     },
@@ -122,6 +140,16 @@ function makeApi(overrides: Partial<DomainApiClient> = {}): DomainApiClient {
       };
     },
     ...overrides,
+  };
+}
+
+function makeMatrix(): import("./api.ts").PreferenceMatrixDto {
+  return {
+    channels: ["dashboard", "email"],
+    preferences: [
+      { eventType: "DOMAIN_AVAILABLE", channel: "dashboard", enabled: true, inherited: true },
+      { eventType: "DOMAIN_AVAILABLE", channel: "email", enabled: true, inherited: true },
+    ],
   };
 }
 
@@ -1042,6 +1070,135 @@ describe("import/export routes", () => {
       const json = await fetch(`http://127.0.0.1:${port}/domains/export?format=json`);
       assert.match(json.headers.get("content-type") ?? "", /application\/json/);
       assert.equal(await json.text(), "[]");
+    } finally {
+      await close();
+    }
+  });
+});
+
+describe("alert preferences routes", () => {
+  it("GET /notifications/preferences renders the global matrix", async () => {
+    const { port, close } = await startApp(makeApi());
+    try {
+      const { status, body } = await get(port, "/notifications/preferences");
+      assert.equal(status, 200);
+      assert.match(body, /preferences-matrix/);
+      assert.match(body, /Disponível para registro/);
+    } finally {
+      await close();
+    }
+  });
+
+  it("requires authentication", async () => {
+    const { port, close } = await startApp(makeApi(), { authPassword: "s3cret" });
+    try {
+      const { status, location } = await get(port, "/notifications/preferences");
+      assert.equal(status, 303);
+      assert.match(location ?? "", /^\/login/);
+    } finally {
+      await close();
+    }
+  });
+
+  it("POST saves only unchecked cells as disabled rules", async () => {
+    let saved: unknown = null;
+    const { port, close } = await startApp(
+      makeApi({
+        async saveNotificationPreferences(rules) {
+          saved = rules;
+          return makeMatrix();
+        },
+      }),
+    );
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/notifications/preferences`, {
+        method: "POST",
+        redirect: "manual",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: "pref=DOMAIN_AVAILABLE%7Cdashboard",
+      });
+      assert.equal(res.status, 303);
+      assert.deepEqual(saved, [{ eventType: "DOMAIN_AVAILABLE", channel: "email", enabled: false }]);
+    } finally {
+      await close();
+    }
+  });
+
+  it("domain page shows its preferences card; POST saves overrides; reset restores", async () => {
+    const calls: string[] = [];
+    const { port, close } = await startApp(
+      makeApi({
+        async saveDomainNotificationPreferences(id, rules) {
+          calls.push(`save:${id}:${JSON.stringify(rules)}`);
+          return makeMatrix();
+        },
+        async resetDomainNotificationPreferences(id) {
+          calls.push(`reset:${id}`);
+          return makeMatrix();
+        },
+      }),
+    );
+    try {
+      const page = await get(port, "/domains/watch-1");
+      assert.match(page.body, /domain-preferences/);
+      assert.match(page.body, /herdado do padrão/);
+
+      const save = await fetch(`http://127.0.0.1:${port}/domains/watch-1/notification-preferences`, {
+        method: "POST",
+        redirect: "manual",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: "pref=DOMAIN_AVAILABLE%7Cdashboard&inherited=DOMAIN_AVAILABLE%7Cdashboard&inherited=DOMAIN_AVAILABLE%7Cemail",
+      });
+      assert.equal(save.status, 303);
+      assert.match(save.headers.get("location") ?? "", /notice=preferences-saved/);
+      assert.equal(calls[0], 'save:watch-1:[{"eventType":"DOMAIN_AVAILABLE","channel":"email","enabled":false}]');
+
+      const reset = await postForm(port, "/domains/watch-1/notification-preferences/reset");
+      assert.equal(reset.status, 303);
+      assert.equal(calls[1], "reset:watch-1");
+    } finally {
+      await close();
+    }
+  });
+
+  it("list page offers bulk selection and POST /notifications/preferences/bulk applies the rule", async () => {
+    let received: unknown = null;
+    const { port, close } = await startApp(
+      makeApi({
+        async bulkSetNotificationPreference(input) {
+          received = input;
+          return { applied: input.domainIds.length, unknown: [] };
+        },
+      }),
+    );
+    try {
+      const list = await get(port, "/domains");
+      assert.match(list.body, /bulk-alert-bar/);
+      assert.match(list.body, /name="domainId" value="watch-1"/);
+
+      const res = await fetch(`http://127.0.0.1:${port}/notifications/preferences/bulk`, {
+        method: "POST",
+        redirect: "manual",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: "domainId=a&domainId=b&eventType=DOMAIN_RENEWED&channel=email&enabled=false",
+      });
+      assert.equal(res.status, 303);
+      assert.equal(res.headers.get("location"), "/domains?notice=alerts-set&applied=2");
+      assert.deepEqual(received, { domainIds: ["a", "b"], eventType: "DOMAIN_RENEWED", channel: "email", enabled: false });
+
+      const follow = await get(port, "/domains?notice=alerts-set&applied=2");
+      assert.match(follow.body, /Alerta definido para 2 domínio\(s\)\./);
+    } finally {
+      await close();
+    }
+  });
+
+  it("bulk POST without selection returns 400 with a message", async () => {
+    const { port, close } = await startApp(makeApi());
+    try {
+      const res = await postForm(port, "/notifications/preferences/bulk", { eventType: "DOMAIN_RENEWED", channel: "email", enabled: "true" });
+      assert.equal(res.status, 400);
+      assert.match(res.body, /Selecione ao menos um domínio/);
     } finally {
       await close();
     }

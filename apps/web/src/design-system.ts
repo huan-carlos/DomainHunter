@@ -10,7 +10,7 @@
  * Every page renders through `pageShell` + `navBar` so the identity is one
  * coherent system instead of five drifted style blocks.
  */
-export type NavKey = "domains" | "notifications" | "settings";
+export type NavKey = "domains" | "notifications" | "preferences" | "settings";
 export type StampTone = "green" | "red" | "amber" | "blue" | "grey";
 
 export function escapeHtml(value: string): string {
@@ -116,6 +116,11 @@ export function navBar(active: NavKey, actionBase: string): string {
       key: "notifications",
       label: "Notificações",
       href: `${actionBase}/notifications`,
+    },
+    {
+      key: "preferences",
+      label: "Alertas",
+      href: `${actionBase}/notifications/preferences`,
     },
     { key: "settings", label: "Configurações", href: `${actionBase}/settings` },
   ];
@@ -398,6 +403,11 @@ h1 {
 .priority--low { color: var(--ink-2); }
 
 /* ---------- tags ---------- */
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.preferences th[scope="row"] { text-align: left; font-weight: 400; }
+.preferences td { text-align: center; }
+.pref-inherited { font-size: 0.75rem; }
+.bulk-alert { align-items: end; margin-bottom: 0.75rem; }
 .tag-chips { display: flex; flex-wrap: wrap; gap: 0.3rem; margin-top: 0.35rem; }
 .tag-chip {
   display: inline-block;

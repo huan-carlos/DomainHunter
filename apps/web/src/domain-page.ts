@@ -15,7 +15,9 @@ import {
   type MonitoringPhase,
   type WatchPriority,
 } from "@domainhunter/domain-core";
-import type { DomainEventDto, DomainWatchDto } from "./api.ts";
+import type { DomainEventDto, DomainWatchDto, PreferenceMatrixDto } from "./api.ts";
+import { renderDomainPreferencesCard } from "./preferences-page.ts";
+import { EVENT_TYPE_LABELS } from "./labels.ts";
 import {
   escapeHtml,
   formatDateTime,
@@ -36,6 +38,8 @@ export interface DomainPageProps {
   registrarUrl: string;
   /** Optional success/notice message rendered on top (e.g. "check queued"). */
   notice?: string | null;
+  /** Alert preferences of this domain (matrix with inheritance); omitted when unavailable. */
+  preferences?: PreferenceMatrixDto | null;
   /** Optional error message rendered on top. */
   error?: string | null;
 }
@@ -68,31 +72,6 @@ export const SOURCE_LABELS: Record<string, string> = {
   release_collector: "Coletor de liberação",
   system: "Sistema",
   user: "Usuário",
-};
-
-const EVENT_TYPE_LABELS: Record<string, string> = {
-  DOMAIN_CREATED_MONITOR: "Monitoramento iniciado",
-  DOMAIN_STATUS_CHANGED: "Estado alterado",
-  DOMAIN_RENEWED: "Renovação detectada",
-  DOMAIN_EXPIRATION_CHANGED: "Expiração alterada",
-  DOMAIN_APPROACHING_EXPIRATION: "Expiração próxima",
-  DOMAIN_POST_EXPIRATION: "Entrou em pós-expiração",
-  DOMAIN_RELEASE_DETECTED: "Liberação detectada",
-  DOMAIN_ENTERED_RELEASE: "Em processo de liberação",
-  CANDIDATURE_WINDOW_OPEN: "Janela de candidatura aberta",
-  CANDIDATURE_WINDOW_CLOSED: "Janela de candidatura fechada",
-  COMPETITIVE_PROCESS_DETECTED: "Processo competitivo detectado",
-  RELEASE_RESULT_PUBLISHED: "Resultado da liberação publicado",
-  DOMAIN_AVAILABLE: "Disponível para registro",
-  DOMAIN_UNAVAILABLE: "Indisponível",
-  CHECK_SUCCEEDED: "Consulta bem-sucedida",
-  CHECK_FAILED: "Falha de consulta",
-  NOTIFICATION_SENT: "Notificação enviada",
-  EXPIRATION_APPROACHING: "Expiração próxima",
-  RELEASE_DETECTED: "Liberação detectada",
-  RELEASE_CANDIDATURE_OPEN: "Candidatura aberta",
-  RELEASE_COMPETITIVE: "Liberação competitiva",
-  RELEASE_CLOSED: "Liberação encerrada",
 };
 
 const MONITORING_LABELS: Record<string, string> = {
@@ -231,7 +210,11 @@ export function renderDomainPage(props: DomainPageProps): string {
           ? "Monitoramento pausado."
           : notice === "details-saved"
             ? "Tags e notas salvas."
-            : notice;
+            : notice === "preferences-saved"
+              ? "Alertas do domínio salvos."
+              : notice === "preferences-reset"
+                ? "Alertas restaurados para o padrão."
+                : notice;
 
   const monitoringRows = [
     dataRow(
@@ -326,6 +309,8 @@ export function renderDomainPage(props: DomainPageProps): string {
   ${watch.releaseStartAt != null || watch.releaseEndAt != null ? `<section class="card"><h2>Processo de liberação</h2><dl class="detail">${releaseRows}</dl></section>` : ""}
 
   ${detailsCard(watch, actionBase)}
+
+  ${props.preferences != null ? renderDomainPreferencesCard(props.preferences, watch.id, actionBase) : ""}
 
   <section class="card">
     <h2>Ações</h2>

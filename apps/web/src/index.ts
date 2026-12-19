@@ -36,6 +36,7 @@ import { renderImportPage, toImportCsv } from "./import-page.ts";
 import { renderLoginPage } from "./login-page.ts";
 import { parseNoticeDays } from "./notice-days.ts";
 import { renderNotificationsPage } from "./notifications-page.ts";
+import { renderPreferencesPage, rulesFromForm } from "./preferences-page.ts";
 import { renderRegisterForm, renderRegisterResult } from "./register-page.ts";
 import { renderSettingsPage } from "./settings-page.ts";
 
@@ -96,6 +97,32 @@ async function readFormBody(
     result[key] = value;
   }
   return result;
+}
+
+const MAX_BULK_FORM_BYTES = 128 * 1024;
+
+/** Like `readFormBody` but keeps repeated fields (checkbox groups). */
+async function readFormParams(
+  req: IncomingMessage,
+  maxBytes: number = MAX_BODY_BYTES,
+): Promise<URLSearchParams> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    size += buffer.length;
+    if (size > maxBytes) {
+      const error = new Error("body too large");
+      Object.assign(error, { code: "BODY_TOO_LARGE" });
+      throw error;
+    }
+    chunks.push(buffer);
+  }
+  return new URLSearchParams(Buffer.concat(chunks).toString("utf8"));
+}
+
+function apiMessage(error: unknown, fallback: string): string {
+  return error instanceof ApiError ? error.message : fallback;
 }
 
 /**
@@ -319,7 +346,28 @@ export function createWebApp(options: WebAppOptions): WebApp {
         if (method === "GET" && path === "/domains") {
           const { domains } = await options.api.listDomains();
           const filters = parseFilters(url.searchParams);
-          sendHtml(res, 200, renderListPage({ domains, actionBase, filters }));
+          let alertChannels: string[] | undefined;
+          try {
+            alertChannels = (await options.api.getNotificationPreferences()).channels;
+          } catch {
+            alertChannels = undefined;
+          }
+          const applied = Number(url.searchParams.get("applied"));
+          const notice =
+            url.searchParams.get("notice") === "alerts-set" && Number.isInteger(applied)
+              ? `Alerta definido para ${applied} domínio(s).`
+              : null;
+          sendHtml(
+            res,
+            200,
+            renderListPage({
+              domains,
+              actionBase,
+              filters,
+              notice,
+              ...(alertChannels != null ? { alertChannels } : {}),
+            }),
+          );
           return;
         }
 
@@ -424,6 +472,81 @@ export function createWebApp(options: WebAppOptions): WebApp {
           return;
         }
 
+        if (method === "GET" && path === "/notifications/preferences") {
+          const notice = url.searchParams.get("notice") === "saved" ? "Preferências salvas." : null;
+          try {
+            const matrix = await options.api.getNotificationPreferences();
+            sendHtml(res, 200, renderPreferencesPage({ matrix, actionBase, notice }));
+          } catch (error) {
+            sendHtml(
+              res,
+              502,
+              renderPreferencesPage({
+                matrix: null,
+                actionBase,
+                error: apiMessage(error, "Não foi possível carregar as preferências."),
+              }),
+            );
+          }
+          return;
+        }
+
+        if (method === "POST" && path === "/notifications/preferences") {
+          const form = await readFormParams(req);
+          try {
+            const current = await options.api.getNotificationPreferences();
+            await options.api.saveNotificationPreferences(rulesFromForm(current, form, "global"));
+            redirect(res, `${actionBase}/notifications/preferences?notice=saved`);
+          } catch (error) {
+            sendHtml(
+              res,
+              error instanceof ApiError && error.status === 400 ? 400 : 502,
+              renderPreferencesPage({
+                matrix: null,
+                actionBase,
+                error: apiMessage(error, "Não foi possível salvar as preferências."),
+              }),
+            );
+          }
+          return;
+        }
+
+        if (method === "POST" && path === "/notifications/preferences/bulk") {
+          let form: URLSearchParams;
+          try {
+            form = await readFormParams(req, MAX_BULK_FORM_BYTES);
+          } catch {
+            sendHtml(res, 413, renderErrorPage("Seleção grande demais", "Selecione menos domínios."));
+            return;
+          }
+          const domainIds = form.getAll("domainId");
+          const enabled = form.get("enabled");
+          try {
+            if (domainIds.length === 0) {
+              throw new ApiError(400, "Selecione ao menos um domínio.", "invalid_preferences");
+            }
+            const result = await options.api.bulkSetNotificationPreference({
+              domainIds,
+              eventType: form.get("eventType") ?? "",
+              channel: form.get("channel") ?? "",
+              enabled: enabled === "true",
+            });
+            redirect(res, `${actionBase}/domains?notice=alerts-set&applied=${result.applied}`);
+          } catch (error) {
+            const { domains } = await options.api.listDomains();
+            sendHtml(
+              res,
+              error instanceof ApiError && error.status === 400 ? 400 : 502,
+              renderListPage({
+                domains,
+                actionBase,
+                error: apiMessage(error, "Não foi possível definir o alerta."),
+              }),
+            );
+          }
+          return;
+        }
+
         if (method === "GET" && path === "/settings") {
           const notice = url.searchParams.get("notice");
           try {
@@ -505,14 +628,22 @@ export function createWebApp(options: WebAppOptions): WebApp {
         const domainsMatch = path.match(/^\/domains\/([^/]+)$/);
         if (domainsMatch && method === "GET") {
           const id = decodeURIComponent(domainsMatch[1] ?? "");
-          const [watch, events] = await Promise.all([
+          const [watch, events, preferences] = await Promise.all([
             options.api.getDomain(id),
             options.api.getTimeline(id),
+            options.api.getDomainNotificationPreferences(id).catch(() => null),
           ]);
           sendHtml(
             res,
             200,
-            renderDomainPage({ watch, events, actionBase, registrarUrl }),
+            renderDomainPage({
+              watch,
+              events,
+              actionBase,
+              registrarUrl,
+              preferences,
+              notice: url.searchParams.get("notice"),
+            }),
           );
           return;
         }
@@ -585,6 +716,47 @@ export function createWebApp(options: WebAppOptions): WebApp {
           redirect(
             res,
             `${actionBase}/domains/${encodeURIComponent(id)}?notice=details-saved`,
+          );
+          return;
+        }
+
+        const domainPrefsMatch = path.match(
+          /^\/domains\/([^/]+)\/notification-preferences(\/reset)?$/,
+        );
+        if (domainPrefsMatch && method === "POST") {
+          const id = decodeURIComponent(domainPrefsMatch[1] ?? "");
+          const reset = domainPrefsMatch[2] != null;
+          try {
+            if (reset) {
+              await options.api.resetDomainNotificationPreferences(id);
+            } else {
+              const form = await readFormParams(req);
+              const current = await options.api.getDomainNotificationPreferences(id);
+              await options.api.saveDomainNotificationPreferences(
+                id,
+                rulesFromForm(current, form, "domain"),
+              );
+            }
+          } catch (error) {
+            if (error instanceof ApiError && error.status === 400) {
+              sendHtml(
+                res,
+                400,
+                renderDomainPage({
+                  watch: await options.api.getDomain(id),
+                  events: await options.api.getTimeline(id),
+                  actionBase,
+                  registrarUrl,
+                  error: error.message,
+                }),
+              );
+              return;
+            }
+            throw error;
+          }
+          redirect(
+            res,
+            `${actionBase}/domains/${encodeURIComponent(id)}?notice=preferences-${reset ? "reset" : "saved"}`,
           );
           return;
         }

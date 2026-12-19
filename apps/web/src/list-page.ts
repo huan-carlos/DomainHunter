@@ -11,6 +11,7 @@ import type { DashboardFilters, SortKey } from "./domains.ts";
 import { DEFAULT_FILTERS, applyFilters, sortDomains } from "./domains.ts";
 import { PRIORITY_LABELS, STATUS_LABELS } from "./labels.ts";
 import { STATUS_FILTERS, PRIORITY_FILTERS } from "./labels.ts";
+import { renderBulkAlertBar } from "./preferences-page.ts";
 import {
   escapeHtml,
   formatDate,
@@ -29,6 +30,8 @@ export interface ListPageProps {
   error?: string | null;
   /** Active filters (from query params); defaults to all. */
   filters?: DashboardFilters;
+  /** Active alert channels; when present the list is selectable for bulk "Definir alerta". */
+  alertChannels?: string[];
 }
 
 function releaseWindow(domain: DomainWatchDto): string {
@@ -157,6 +160,7 @@ function renderTable(
   domains: DomainWatchDto[],
   actionBase: string,
   filters: DashboardFilters,
+  selectable: boolean,
 ): string {
   if (domains.length === 0) {
     return `<div class="empty" data-testid="empty-state">Nenhum domínio encontrado com os filtros selecionados.</div>`;
@@ -165,8 +169,11 @@ function renderTable(
     .map((domain) => {
       const id = encodeURIComponent(domain.id);
       const process = releaseWindow(domain);
+      const select = selectable
+        ? `<td><input type="checkbox" name="domainId" value="${escapeHtml(domain.id)}" aria-label="Selecionar ${escapeHtml(domain.domain)}" /></td>`
+        : "";
       return `<tr data-domain="${escapeHtml(domain.domain)}">
-        <td class="domain-cell"><a class="domain" href="${escapeHtml(actionBase)}/domains/${id}">${escapeHtml(domain.domain)}</a>${renderTagChips(domain.tags, actionBase)}</td>
+        ${select}<td class="domain-cell"><a class="domain" href="${escapeHtml(actionBase)}/domains/${id}">${escapeHtml(domain.domain)}</a>${renderTagChips(domain.tags, actionBase)}</td>
         <td>${renderStatusCell(domain)}</td>
         <td>${escapeHtml(formatDate(domain.expirationAt))}</td>
         <td>${escapeHtml(process)}</td>
@@ -180,13 +187,28 @@ function renderTable(
 <table class="ledger domains" data-testid="domains-table">
   <thead>
     <tr>
-      ${renderTableHead(filters, actionBase)}
+      ${selectable ? '<th><span class="visually-hidden">Selecionar</span></th>' : ""}${renderTableHead(filters, actionBase)}
     </tr>
   </thead>
   <tbody>${rows}
   </tbody>
 </table>
 </div>`;
+}
+
+function renderTableSection(
+  domains: DomainWatchDto[],
+  actionBase: string,
+  filters: DashboardFilters,
+  alertChannels: string[] | undefined,
+): string {
+  if (alertChannels == null || domains.length === 0) {
+    return renderTable(domains, actionBase, filters, false);
+  }
+  return `<form method="post" action="${escapeHtml(actionBase)}/notifications/preferences/bulk" data-testid="bulk-form">
+  ${renderBulkAlertBar(alertChannels, actionBase)}
+  ${renderTable(domains, actionBase, filters, true)}
+</form>`;
 }
 
 export function renderListPage(props: ListPageProps): string {
@@ -219,7 +241,7 @@ export function renderListPage(props: ListPageProps): string {
   </p>
   ${renderFilterBar(filters, actionBase, [...new Set(domains.flatMap((d) => d.tags))].sort())}
   <p class="summary" data-testid="summary">${filtered.length} de ${domains.length} domínio(s) monitorados</p>
-  ${renderTable(filtered, actionBase, filters)}`;
+  ${renderTableSection(filtered, actionBase, filters, props.alertChannels)}`;
 
   return pageShell({
     title: "DomainHunter — Dashboard",
