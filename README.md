@@ -119,13 +119,14 @@ O script instala dependências com o lockfile, verifica os tipos em todos os pac
 | `GET /health` | Estado do servidor |
 | `POST /domains` | Cadastra um domínio `.br` e executa a consulta inicial |
 | `POST /domains/batch` | Cadastra até 200 domínios: corpo `{ "domains": ["a.com.br", ...] }`. Responde 200 com `results`, um item por domínio: `{ domain, status: "created" \| "duplicate" \| "invalid", id?, error? }`. Um item inválido ou duplicado não impede os demais; as consultas iniciais rodam em sequência (uma por vez) para não sobrecarregar o WHOIS |
-| `POST /domains/import` | Importa a partir do corpo cru (máx. 1 MB) em `text/csv` ou `application/json` (array de strings ou de objetos com `domain`, `priority`, `monitoring_state`). Mesmo relatório do lote, com `line` para CSV. Veja o formato abaixo |
+| `POST /domains/import` | Importa a partir do corpo cru (máx. 1 MB) em `text/csv` ou `application/json` (array de strings ou de objetos com `domain`, `priority`, `monitoring_state`, `tags`, `notes`). Mesmo relatório do lote, com `line` para CSV. Veja o formato abaixo |
 | `GET /domains/export?format=csv\|json` | Exporta todos os domínios não removidos (padrão `csv`) como anexo (`Content-Disposition: attachment`). O arquivo pode ser reimportado |
-| `GET /domains` | Lista domínios acompanhados |
+| `GET /domains` | Lista domínios acompanhados, com `tags` e `notes`. Filtros combináveis na query string: `q` (trecho do domínio ou das notas), `tag` (repetível; o domínio precisa ter todas), `status`, `priority`, `monitoringState`; ordenação com `sort` (`domain`, `expiration_at`, `next_check_at`, `created_at`) e `order` (`asc` ou `desc`; valores nulos ficam no fim). Valor inválido responde 400 com `message` explicando o erro. Exemplo: `/domains?tag=cliente&priority=HIGH&sort=expiration_at&order=asc` |
+| `GET /tags` | Lista as tags em uso com a contagem de domínios: `{ "tags": [{ "name": "cliente", "count": 3 }] }` |
 | `GET /domains/:id` | Consulta um domínio |
 | `GET /domains/:id/timeline` | Lista seus eventos |
 | `POST /domains/:id/check` | Enfileira uma consulta manual |
-| `PATCH /domains/:id` | Pausa ou retoma o acompanhamento |
+| `PATCH /domains/:id` | Aceita `monitoringState` (`ACTIVE` ou `PAUSED`), `tags` (lista que substitui o conjunto) e `notes` (texto ou `null`), juntos ou separados. Tags: até 10 por domínio, 1 a 32 caracteres (letras, números, hífen e underscore), normalizadas em minúsculas. Notas: até 2000 caracteres. Entrada inválida responde 400 |
 | `DELETE /domains/:id` | Remove o acompanhamento |
 | `GET /notifications` | Lista notificações do painel |
 | `GET /calendar.ics` | Exporta um calendário iCalendar (`text/calendar`) com um evento de dia inteiro por expiração (com alarmes nas antecedências configuradas) e por janela de liberação (candidaturas e resultado). Domínios pausados entram; removidos não. Use `?domain=<id>` para um domínio só. O painel serve o mesmo conteúdo em `/calendar.ics` (exige login) e oferece o link "Exportar calendário (.ics)" na lista e na página do domínio |
@@ -134,8 +135,10 @@ O script instala dependências com o lockfile, verifica os tipos em todos os pac
 
 ### Formato do CSV de importação e exportação
 
-- Cabeçalho obrigatório `domain`; colunas opcionais `priority` (`CRITICAL`, `HIGH`, `MEDIUM`, `LOW`; padrão `LOW`) e `monitoring_state` (`ACTIVE`, `PAUSED`; padrão `ACTIVE`). Os nomes de colunas não diferenciam maiúsculas de minúsculas e colunas desconhecidas são ignoradas.
+- Cabeçalho obrigatório `domain`; colunas opcionais `priority` (`CRITICAL`, `HIGH`, `MEDIUM`, `LOW`; padrão `LOW`), `monitoring_state` (`ACTIVE`, `PAUSED`; padrão `ACTIVE`), `tags` (separadas por `;`, ex.: `cliente;vip`) e `notes` (texto livre). Os nomes de colunas não diferenciam maiúsculas de minúsculas e colunas desconhecidas são ignoradas.
 - Separador `,` ou `;` (detectado no cabeçalho), BOM UTF-8, campos entre aspas (`""` escapa aspas) e linhas em branco são aceitos.
-- Valor inválido em `priority` ou `monitoring_state` marca só aquela linha como `invalid`.
-- A exportação gera as colunas `domain, status, priority, monitoring_state, phase, expiration_at, current_holder, next_check_at, created_at`, com escape correto e proteção contra injeção de fórmulas (células iniciadas por `=`, `+`, `-` ou `@` recebem `'` na frente). Esse CSV pode ser reimportado como está; domínios já monitorados voltam como `duplicate`.
+- Valor inválido em `priority`, `monitoring_state`, `tags` ou `notes` marca só aquela linha como `invalid`.
+- A exportação gera as colunas `domain, status, priority, monitoring_state, phase, expiration_at, current_holder, next_check_at, created_at, tags, notes`, com escape correto e proteção contra injeção de fórmulas (células iniciadas por `=`, `+`, `-` ou `@` recebem `'` na frente). Esse CSV pode ser reimportado como está; domínios já monitorados voltam como `duplicate`.
 - No painel, `/domains/import` (exige login) aceita uma lista colada (um domínio por linha ou CSV) ou um arquivo e mostra o relatório por linha; a lista de domínios traz os links "Importar", "Exportar CSV" e "Exportar JSON".
+
+- No painel, a lista de domínios tem busca (domínio ou notas) e filtros por estado, prioridade e tag, mantidos na URL (`/domains?q=...&tag=...&status=...&priority=...`); as tags aparecem como chips e a página do domínio permite editar tags e notas. Todo texto de usuário é escapado.
