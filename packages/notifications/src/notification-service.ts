@@ -28,7 +28,8 @@ import type {
 } from "@domainhunter/domain-core";
 import { computeDedupKey } from "./dedup.ts";
 import type { EmailProvider } from "./email-provider.ts";
-import { renderNotificationEmail } from "./template.ts";
+import { renderNotificationEmail, renderNotificationMessage } from "./template.ts";
+import { WebhookDeliveryError, type WebhookProvider } from "./webhook-providers.ts";
 
 export interface NotificationServiceDeps {
   notifications: NotificationRepository;
@@ -36,6 +37,8 @@ export interface NotificationServiceDeps {
   watches: DomainWatchRepository;
   /** Email provider; when null/undefined the email channel is skipped (dashboard-only). */
   email?: EmailProvider | null;
+  /** Webhook providers (ntfy, Discord, Telegram, Apprise); each is an independent channel. */
+  webhooks?: WebhookProvider[];
   /** Authorized recipient (RNF-010); email is skipped when absent. */
   emailTo?: string;
   /** Clock for timestamps (defaults to now, ISO-8601 UTC). */
@@ -53,6 +56,8 @@ export interface NotificationService {
   processEvents(watch: DomainWatch, events: DomainEvent[]): Notification[];
   /** Dispatch pending email notifications with limited retry. */
   dispatchPendingEmail(limit?: number): Promise<DispatchSummary>;
+  /** Dispatch pending webhook notifications (every configured channel, independently). */
+  dispatchPendingWebhooks(limit?: number): Promise<DispatchSummary>;
 }
 
 export interface DispatchSummary {
@@ -92,6 +97,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
   const clock = deps.clock ?? (() => new Date().toISOString());
   const maxAttempts = deps.maxAttempts ?? 3;
   const bucketMs = deps.dedupBucketMs ?? 60 * 60 * 1000;
+  const webhooks = deps.webhooks ?? [];
   const emailEnabled = deps.email != null && deps.emailTo != null && deps.emailTo.length > 0;
 
   function createForChannel(
@@ -134,6 +140,13 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
       const notification = createForChannel(watch, event, channel);
       if (notification) created.push(notification);
     }
+    // Webhook channels follow the email rule: anything above LOW priority.
+    if (channels.includes("email")) {
+      for (const provider of webhooks) {
+        const notification = createForChannel(watch, event, provider.channel);
+        if (notification) created.push(notification);
+      }
+    }
     return created;
   }
 
@@ -145,11 +158,17 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
     return created;
   }
 
-  async function dispatchPendingEmail(limit = 50): Promise<DispatchSummary> {
-    if (!emailEnabled) return { attempted: 0, sent: 0, failed: 0, errors: [] };
-    const pending = deps.notifications.findPending("email", limit);
+  /**
+   * Deliver the pending notifications of one channel with limited retry. A
+   * failure is recorded on that notification only and never affects others.
+   */
+  async function dispatchChannel(
+    channel: NotificationChannel,
+    send: (watch: DomainWatch, event: DomainEvent) => Promise<void>,
+    limit: number,
+  ): Promise<DispatchSummary> {
+    const pending = deps.notifications.findPending(channel, limit);
     const summary: DispatchSummary = { attempted: 0, sent: 0, failed: 0, errors: [] };
-    const provider = deps.email!;
 
     for (const notification of pending) {
       summary.attempted += 1;
@@ -162,19 +181,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
         if (!event) {
           throw new Error(`event ${notification.domainEventId} not found`);
         }
-        const email = renderNotificationEmail({
-          domain: watch.domain,
-          eventType: event.type,
-          priority: event.priority,
-          occurredAt: event.occurredAt,
-          status: watch.status,
-        });
-        await provider.send({
-          to: deps.emailTo!,
-          subject: email.subject,
-          text: email.text,
-          html: email.html,
-        });
+        await send(watch, event);
         deps.notifications.update(notification.id, {
           status: "SENT",
           attempts: notification.attempts + 1,
@@ -196,7 +203,8 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         const attempts = notification.attempts + 1;
-        const failed = attempts >= maxAttempts;
+        const permanent = error instanceof WebhookDeliveryError && error.permanent;
+        const failed = permanent || attempts >= notification.maxAttempts;
         deps.notifications.update(notification.id, {
           attempts,
           lastError: message,
@@ -209,7 +217,56 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
     return summary;
   }
 
-  return { processEvent, processEvents, dispatchPendingEmail };
+  async function dispatchPendingEmail(limit = 50): Promise<DispatchSummary> {
+    if (!emailEnabled) return { attempted: 0, sent: 0, failed: 0, errors: [] };
+    const provider = deps.email!;
+    return dispatchChannel(
+      "email",
+      async (watch, event) => {
+        const email = renderNotificationEmail({
+          domain: watch.domain,
+          eventType: event.type,
+          priority: event.priority,
+          occurredAt: event.occurredAt,
+          status: watch.status,
+        });
+        await provider.send({
+          to: deps.emailTo!,
+          subject: email.subject,
+          text: email.text,
+          html: email.html,
+        });
+      },
+      limit,
+    );
+  }
+
+  async function dispatchPendingWebhooks(limit = 50): Promise<DispatchSummary> {
+    const total: DispatchSummary = { attempted: 0, sent: 0, failed: 0, errors: [] };
+    for (const provider of webhooks) {
+      const result = await dispatchChannel(
+        provider.channel,
+        async (watch, event) => {
+          const { title, body } = renderNotificationMessage({
+            domain: watch.domain,
+            eventType: event.type,
+            priority: event.priority,
+            occurredAt: event.occurredAt,
+            status: watch.status,
+          });
+          await provider.send({ title, body, priority: event.priority });
+        },
+        limit,
+      );
+      total.attempted += result.attempted;
+      total.sent += result.sent;
+      total.failed += result.failed;
+      total.errors.push(...result.errors);
+    }
+    return total;
+  }
+
+  return { processEvent, processEvents, dispatchPendingEmail, dispatchPendingWebhooks };
 }
 
 export type { Notification, NotificationChannel };

@@ -15,6 +15,12 @@ import {
   createNotificationService,
 } from "./notification-service.ts";
 import { InMemoryEmailProvider } from "./mock-email-provider.ts";
+import {
+  WebhookDeliveryError,
+  type WebhookChannel,
+  type WebhookMessage,
+  type WebhookProvider,
+} from "./webhook-providers.ts";
 
 const FIXED_NOW = "2026-08-11T12:00:00.000Z";
 
@@ -275,5 +281,138 @@ describe("expiration notice lead times", () => {
     assert.equal(again.length, 0);
     const other = service.processEvent(watch, approaching(db, watch.id, 7, "2026-11-02T00:00:00.000Z"));
     assert.equal(other.length, 1);
+  });
+});
+
+class FakeWebhook implements WebhookProvider {
+  readonly sent: WebhookMessage[] = [];
+  calls = 0;
+  readonly channel: WebhookChannel;
+  private readonly behavior: (call: number) => void;
+  constructor(channel: WebhookChannel, behavior: (call: number) => void = () => {}) {
+    this.channel = channel;
+    this.behavior = behavior;
+  }
+  async send(message: WebhookMessage): Promise<void> {
+    this.calls += 1;
+    this.behavior(this.calls);
+    this.sent.push(message);
+  }
+}
+
+function makeWebhookService(db: DatabaseSync, webhooks: WebhookProvider[], maxAttempts?: number) {
+  return createNotificationService({
+    notifications: new SqliteNotificationRepository(db),
+    events: new SqliteDomainEventRepository(db),
+    watches: new SqliteDomainWatchRepository(db),
+    webhooks,
+    ...(maxAttempts != null ? { maxAttempts } : {}),
+    clock: () => FIXED_NOW,
+  });
+}
+
+describe("webhook channels", () => {
+  let db: DatabaseSync;
+
+  beforeEach(() => {
+    db = createInMemoryDatabase();
+    migrate(db);
+  });
+
+  it("creates one PENDING notification per configured webhook channel", () => {
+    const { watch, event } = seed(db);
+    const service = makeWebhookService(db, [new FakeWebhook("ntfy"), new FakeWebhook("discord")]);
+    const created = service.processEvent(watch, event);
+    assert.deepEqual(created.map((n) => n.channel).sort(), ["dashboard", "discord", "ntfy"]);
+    for (const n of created.filter((c) => c.channel !== "dashboard")) assert.equal(n.status, "PENDING");
+  });
+
+  it("does not create webhook notifications for low priority or without providers", () => {
+    const { watch, event } = seed(db);
+    const none = makeWebhookService(db, []);
+    assert.deepEqual(none.processEvent(watch, event).map((n) => n.channel), ["dashboard"]);
+  });
+
+  it("deduplicates webhook notifications per channel", () => {
+    const { watch, event } = seed(db);
+    const service = makeWebhookService(db, [new FakeWebhook("ntfy")]);
+    service.processEvent(watch, event);
+    assert.equal(service.processEvent(watch, event).length, 0);
+  });
+
+  it("delivers pending notifications and marks them SENT", async () => {
+    const { watch, event } = seed(db);
+    const ntfy = new FakeWebhook("ntfy");
+    const service = makeWebhookService(db, [ntfy]);
+    service.processEvent(watch, event);
+    const summary = await service.dispatchPendingWebhooks();
+    assert.equal(summary.sent, 1);
+    assert.equal(ntfy.sent.length, 1);
+    assert.equal(ntfy.sent[0]!.priority, "CRITICAL");
+    assert.match(ntfy.sent[0]!.title, /exemplo\.com\.br/);
+    const repo = new SqliteNotificationRepository(db);
+    assert.equal(repo.findByDedupKey("ntfy", repo.findByChannel("ntfy")[0]!.dedupKey)?.status, "SENT");
+    assert.equal(repo.findPending("ntfy").length, 0);
+  });
+
+  it("a failing channel does not block the others and is retried", async () => {
+    const { watch, event } = seed(db);
+    const bad = new FakeWebhook("discord", (n) => {
+      if (n === 1) throw new WebhookDeliveryError("discord responded with HTTP 503", false);
+    });
+    const good = new FakeWebhook("telegram");
+    const service = makeWebhookService(db, [bad, good]);
+    service.processEvent(watch, event);
+    const first = await service.dispatchPendingWebhooks();
+    assert.equal(first.sent, 1);
+    assert.equal(good.sent.length, 1);
+    const repo = new SqliteNotificationRepository(db);
+    const discord = repo.findByChannel("discord")[0]!;
+    assert.equal(discord.status, "PENDING");
+    assert.equal(discord.attempts, 1);
+    assert.match(discord.lastError ?? "", /503/);
+    const second = await service.dispatchPendingWebhooks();
+    assert.equal(second.sent, 1);
+    assert.equal(repo.findByChannel("discord")[0]!.status, "SENT");
+    assert.equal(good.calls, 1);
+  });
+
+  it("a permanent failure is FAILED immediately without retry", async () => {
+    const { watch, event } = seed(db);
+    const bad = new FakeWebhook("ntfy", () => {
+      throw new WebhookDeliveryError("ntfy responded with HTTP 401", true);
+    });
+    const service = makeWebhookService(db, [bad], 5);
+    service.processEvent(watch, event);
+    const summary = await service.dispatchPendingWebhooks();
+    assert.equal(summary.failed, 1);
+    await service.dispatchPendingWebhooks();
+    assert.equal(bad.calls, 1);
+    const n = new SqliteNotificationRepository(db).findByChannel("ntfy")[0]!;
+    assert.equal(n.status, "FAILED");
+    assert.equal(n.attempts, 1);
+  });
+
+  it("retryable failures become FAILED after maxAttempts", async () => {
+    const { watch, event } = seed(db);
+    const bad = new FakeWebhook("ntfy", () => {
+      throw new WebhookDeliveryError("ntfy responded with HTTP 500", false);
+    });
+    const service = makeWebhookService(db, [bad], 2);
+    service.processEvent(watch, event);
+    await service.dispatchPendingWebhooks();
+    await service.dispatchPendingWebhooks();
+    await service.dispatchPendingWebhooks();
+    assert.equal(bad.calls, 2);
+    assert.equal(new SqliteNotificationRepository(db).findByChannel("ntfy")[0]!.status, "FAILED");
+  });
+
+  it("records a NOTIFICATION_SENT audit event on success", async () => {
+    const { watch, event } = seed(db);
+    const service = makeWebhookService(db, [new FakeWebhook("ntfy")]);
+    service.processEvent(watch, event);
+    await service.dispatchPendingWebhooks();
+    const events = new SqliteDomainEventRepository(db).findByDomainWatchId(watch.id);
+    assert.ok(events.some((e) => e.type === "NOTIFICATION_SENT" && e.newValue === "ntfy"));
   });
 });
