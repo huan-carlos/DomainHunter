@@ -18,6 +18,8 @@ export * from "./release/release-scan-service.ts";
 
 export * from "./events/event-engine.ts";
 
+export * from "./calendar/ical.ts";
+
 export * from "./repositories/domain-watch-repository.ts";
 export * from "./repositories/release-process-repository.ts";
 export * from "./repositories/domain-event-repository.ts";
