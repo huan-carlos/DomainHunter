@@ -11,6 +11,7 @@ import {
   SqliteNotificationSettingsRepository,
   SqliteReleaseProcessRepository,
   SqliteScheduledJobRepository,
+  SqliteStatsRepository,
   SqliteTagRepository,
 } from "@domainhunter/domain-core";
 import {
@@ -60,6 +61,7 @@ export function createDefaultApp(options?: {
     settings: new SqliteNotificationSettingsRepository(db),
     releaseProcesses: new SqliteReleaseProcessRepository(db),
     tags: new SqliteTagRepository(db),
+    stats: new SqliteStatsRepository(db),
     preferences: new SqliteNotificationPreferenceRepository(db),
     activeChannels: () => activeChannelsFromEnv(process.env),
     providers: {

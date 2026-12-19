@@ -11,6 +11,8 @@
  *   GET  /domains            — list watched domains (filters: q, tag, status,
  *                              priority, monitoringState; sort, order)
  *   GET  /tags               — tags with domain counts
+ *   GET  /stats              — dashboard figures (totals, breakdowns, upcoming
+ *                              expirations/releases, timelines)
  *   GET/PUT /notification-preferences           — global alert rules
  *   GET/PUT/DELETE /domains/:id/notification-preferences — per-domain overrides
  *   POST /notification-preferences/bulk         — one rule for many domains
@@ -48,6 +50,7 @@ import {
   type PhaseFrequency,
   type ReleaseProcessRepository,
   type ScheduledJobRepository,
+  type StatsRepository,
   type TagRepository,
   normalizeNotes,
   normalizeTags,
@@ -80,6 +83,8 @@ export interface DomainAppDeps {
   activeChannels?: () => NotificationChannel[];
   /** Per-domain tags (also used by filters and import/export). */
   tags?: TagRepository;
+  /** Aggregated dashboard statistics (`GET /stats`). */
+  stats?: StatsRepository;
   /** Release processes, used by the calendar export. */
   releaseProcesses?: ReleaseProcessRepository;
   providers: {
@@ -680,6 +685,14 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
     sendJson(res, 200, { tags: deps.tags?.listWithCounts() ?? [] });
   }
 
+  function handleGetStats(res: ServerResponse): void {
+    if (deps.stats == null) {
+      sendJson(res, 404, { error: "not_found" });
+      return;
+    }
+    sendJson(res, 200, deps.stats.compute(deps.clock?.() ?? new Date().toISOString()));
+  }
+
   function handleGetDomain(id: string, _req: IncomingMessage, res: ServerResponse): void {
     const watch = deps.watches.findById(id);
     if (!watch) {
@@ -909,6 +922,11 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
 
         if (method === "GET" && path === "/tags") {
           handleGetTags(res);
+          return;
+        }
+
+        if (method === "GET" && path === "/stats") {
+          handleGetStats(res);
           return;
         }
 
