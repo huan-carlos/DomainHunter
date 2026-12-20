@@ -11,6 +11,7 @@ import {
 } from "@domainhunter/domain-core";
 import type {
   Database,
+  InitialCheckProviders,
   ScheduledJob,
   ScheduledJobKind,
   ScheduledJobRepository,
@@ -102,7 +103,11 @@ function releaseScanHandler(db: Database, notifications?: NotificationService): 
  * POST /domains path. Events produced by the check feed the notification
  * service (LEX-27).
  */
-function initialCheckHandler(db: Database, notifications?: NotificationService): JobHandler {
+export function initialCheckHandler(
+  db: Database,
+  notifications?: NotificationService,
+  providers?: InitialCheckProviders,
+): JobHandler {
   const whois = createWhoisClientV1();
   const rdap = createRdapClientV1();
   const isavail = createIsavailClientV1();
@@ -113,7 +118,7 @@ function initialCheckHandler(db: Database, notifications?: NotificationService):
     const check = createInitialCheckService({ watches, events, settings });
     const outcome = await check.run({
       watchId: job.domainWatchId,
-      providers: {
+      providers: providers ?? {
         whois: (domain) => whois.query(domain),
         rdap: (domain) => rdap.query(domain),
         isavail: (domain) => isavail.check(domain),
@@ -122,8 +127,15 @@ function initialCheckHandler(db: Database, notifications?: NotificationService):
     if (!outcome.watch) {
       throw new Error(`initial check: watch ${job.domainWatchId} not found`);
     }
-    if (notifications && outcome.events.length > 0) {
-      notifications.processEvents(outcome.watch, outcome.events);
+    if (notifications) {
+      // The server already ran a first pass at registration and emitted its
+      // events without a NotificationService, so notify those too. Dedup keys
+      // make this idempotent; the user's own audit event is not an alert.
+      const fromServer = events
+        .findByDomainWatchId(job.domainWatchId, 1000)
+        .filter((event) => event.source !== "user" && event.createdAt >= job.createdAt);
+      const all = new Map([...fromServer, ...outcome.events].map((event) => [event.id, event]));
+      if (all.size > 0) notifications.processEvents(outcome.watch, [...all.values()]);
     }
   };
 }

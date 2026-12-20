@@ -552,3 +552,63 @@ describe("worker tick reentrancy", () => {
     assert.ok(started >= 2, "ticks resume after the slow one finishes");
   });
 });
+
+describe("INITIAL handler notifies events emitted by the server (B1)", () => {
+  it("creates exactly one notification for the approaching notice emitted during registration", async () => {
+    const { createInitialCheckService, SqliteNotificationSettingsRepository } = await import("@domainhunter/domain-core");
+    const { initialCheckHandler } = await import("./worker.ts");
+    const db = createInMemoryDatabase();
+    migrate(db);
+    const watches = new SqliteDomainWatchRepository(db);
+    const events = new SqliteDomainEventRepository(db);
+    const jobs = new SqliteScheduledJobRepository(db);
+    const watch = watches.create({
+      domain: "novo.com.br",
+      userId: null,
+      status: "UNKNOWN",
+      priority: "LOW",
+      nextCheckAt: new Date().toISOString(),
+    });
+    const job = jobs.create({ domainWatchId: watch.id, kind: "INITIAL", runAt: new Date().toISOString() });
+
+    const nowMs = Date.now();
+    const expiresAt = new Date(nowMs + 25 * 86_400_000).toISOString();
+    const whois = async () =>
+      ({
+        sourceVersion: "whois-client@v1",
+        domain: "novo.com.br",
+        exists: true,
+        owner: "Fulano",
+        ownerId: null,
+        createdAt: null,
+        changedAt: null,
+        expiresAt,
+        status: [],
+        nameServers: [],
+        raw: "",
+        queriedAt: new Date(nowMs).toISOString(),
+      }) as never;
+    const providers = { whois };
+
+    // The server's synchronous pass: it emits events but has no NotificationService.
+    await createInitialCheckService({
+      watches,
+      events,
+      settings: new SqliteNotificationSettingsRepository(db),
+    }).run({ watchId: watch.id, providers });
+    assert.ok(events.findByDomainWatchId(watch.id).some((e) => e.type === "DOMAIN_APPROACHING_EXPIRATION"));
+
+    const notifications = createNotificationService({
+      notifications: new SqliteNotificationRepository(db),
+      events,
+      watches,
+    });
+    const handler = initialCheckHandler(db, notifications, providers);
+    await handler(job, new Date().toISOString());
+    await handler(job, new Date().toISOString());
+
+    const created = new SqliteNotificationRepository(db).findByDomainWatchId(watch.id);
+    assert.equal(created.length, 1);
+    assert.equal(created[0]?.channel, "dashboard");
+  });
+});
