@@ -86,6 +86,7 @@ O servidor e o worker usam o mesmo caminho padrão para o banco local. No Docker
 | `NTFY_URL`, `NTFY_TOPIC` | Canal ntfy (obrigatórias); autenticação opcional por `NTFY_TOKEN` (Bearer) ou `NTFY_USER` e `NTFY_PASSWORD` (Basic) |
 | `DISCORD_WEBHOOK_URL` | Canal Discord: URL do webhook do canal |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | Canal Telegram (ambas obrigatórias), via `sendMessage` da Bot API |
+| `TELEGRAM_API_URL` | Opcional: base alternativa da Bot API (padrão `https://api.telegram.org`), usada em testes e atrás de proxies; só tem efeito com o canal Telegram configurado |
 | `APPRISE_API_URL`, `APPRISE_URLS` ou `APPRISE_KEY` | Canal Apprise: endereço da API REST e as URLs de destino (separadas por vírgula) ou a chave de configuração; `APPRISE_TAG` é opcional |
 | `WEB_PORT` | Porta local publicada pelo Docker Compose; padrão 6645 |
 | `REGISTRO_BR_URL` | Endereço do Registro.br usado pelo painel |
