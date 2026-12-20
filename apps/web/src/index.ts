@@ -18,7 +18,12 @@ import {
   type Server,
   type ServerResponse,
 } from "node:http";
-import { ApiError, createApiClient, type DomainApiClient } from "./api.ts";
+import {
+  ApiError,
+  createApiClient,
+  type ApiTokenDto,
+  type DomainApiClient,
+} from "./api.ts";
 import {
   clearSessionCookie,
   deriveSecret,
@@ -40,6 +45,7 @@ import { renderPreferencesPage, rulesFromForm } from "./preferences-page.ts";
 import { renderRegisterForm, renderRegisterResult } from "./register-page.ts";
 import { renderSettingsPage } from "./settings-page.ts";
 import { renderStatsPage } from "./stats-page.ts";
+import { renderTokensPage } from "./tokens-page.ts";
 
 export interface WebAppOptions {
   api: DomainApiClient;
@@ -120,6 +126,20 @@ async function readFormParams(
     chunks.push(buffer);
   }
   return new URLSearchParams(Buffer.concat(chunks).toString("utf8"));
+}
+
+/**
+ * Defence in depth for state-changing form posts on top of the SameSite=Lax
+ * session cookie: when the browser sends `Origin`, it must match `Host`.
+ */
+function isSameOrigin(req: IncomingMessage): boolean {
+  const origin = req.headers.origin;
+  if (origin == null || origin === "") return true;
+  try {
+    return new URL(origin).host === req.headers.host;
+  } catch {
+    return false;
+  }
 }
 
 function apiMessage(error: unknown, fallback: string): string {
@@ -571,6 +591,112 @@ export function createWebApp(options: WebAppOptions): WebApp {
           return;
         }
 
+        if (path === "/settings/tokens" || path.startsWith("/settings/tokens/")) {
+          if (method === "POST" && !isSameOrigin(req)) {
+            sendHtml(
+              res,
+              403,
+              renderErrorPage("Requisição recusada", "Origem da requisição não confere."),
+            );
+            return;
+          }
+          res.setHeader("cache-control", "no-store");
+          const loadTokens = async (): Promise<ApiTokenDto[] | null> => {
+            try {
+              return await options.api.listApiTokens();
+            } catch {
+              return null;
+            }
+          };
+
+          if (method === "GET" && path === "/settings/tokens") {
+            const tokens = await loadTokens();
+            sendHtml(
+              res,
+              tokens == null ? 502 : 200,
+              renderTokensPage({
+                tokens,
+                actionBase,
+                notice: url.searchParams.get("notice"),
+                error: tokens == null ? "Não foi possível carregar os tokens." : null,
+              }),
+            );
+            return;
+          }
+
+          if (method === "POST" && path === "/settings/tokens") {
+            const form = await readFormBody(req);
+            const name = (form["name"] ?? "").trim();
+            const scope = form["scope"] === "write" ? "write" : "read";
+            const rawDays = (form["expiresInDays"] ?? "").trim();
+            const input: { name: string; scope: "read" | "write"; expiresInDays?: number } = { name, scope };
+            let problem: string | null = null;
+            if (name.length < 1 || name.length > 64) {
+              problem = "O nome deve ter de 1 a 64 caracteres.";
+            }
+            if (rawDays !== "") {
+              const days = Number(rawDays);
+              if (!/^\d+$/.test(rawDays) || days < 1 || days > 3650) {
+                problem = "A validade deve ser um número inteiro de 1 a 3650 dias.";
+              } else {
+                input.expiresInDays = days;
+              }
+            }
+            if (problem != null) {
+              sendHtml(
+                res,
+                400,
+                renderTokensPage({ tokens: await loadTokens(), actionBase, error: problem, nameValue: name }),
+              );
+              return;
+            }
+            try {
+              const created = await options.api.createApiToken(input);
+              sendHtml(
+                res,
+                200,
+                renderTokensPage({
+                  tokens: await loadTokens(),
+                  actionBase,
+                  createdToken: { name: created.name, token: created.token },
+                }),
+              );
+            } catch (error) {
+              sendHtml(
+                res,
+                error instanceof ApiError && error.status >= 400 && error.status < 500 ? 400 : 502,
+                renderTokensPage({
+                  tokens: await loadTokens(),
+                  actionBase,
+                  error: apiMessage(error, "Não foi possível criar o token."),
+                  nameValue: name,
+                }),
+              );
+            }
+            return;
+          }
+
+          const revokeMatch = path.match(/^\/settings\/tokens\/([^/]+)\/revoke$/);
+          if (method === "POST" && revokeMatch) {
+            const id = decodeURIComponent(revokeMatch[1] ?? "");
+            try {
+              await options.api.revokeApiToken(id);
+              redirect(res, `${actionBase}/settings/tokens?notice=revoked`);
+            } catch (error) {
+              sendHtml(
+                res,
+                error instanceof ApiError && error.status === 404 ? 404 : 502,
+                renderTokensPage({
+                  tokens: await loadTokens(),
+                  actionBase,
+                  error: apiMessage(error, "Não foi possível revogar o token."),
+                }),
+              );
+            }
+            return;
+          }
+        }
+
         if (method === "GET" && path === "/settings") {
           const notice = url.searchParams.get("notice");
           try {
@@ -828,6 +954,24 @@ export function createWebServer(options: {
 /** Fallback password for the dashboard when DOMAINHUNTER_PASSWORD is unset. */
 export const DEFAULT_AUTH_PASSWORD = "domainhunter";
 
+/**
+ * API client options from the environment. The Bearer token
+ * (`DOMAINHUNTER_API_TOKEN`) exists only on the web server and is never sent
+ * to the browser. Fails closed: without it (and without the explicit
+ * `DOMAINHUNTER_API_AUTH=disabled`) the web refuses to start.
+ */
+export function apiClientOptionsFromEnv(
+  baseUrl: string,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): { baseUrl: string; apiToken?: string } {
+  const token = env.DOMAINHUNTER_API_TOKEN;
+  if (token != null && token !== "") return { baseUrl, apiToken: token };
+  if (env.DOMAINHUNTER_API_AUTH === "disabled") return { baseUrl };
+  throw new Error(
+    "DOMAINHUNTER_API_TOKEN não definido: o painel precisa do token da API (o mesmo valor do servidor).",
+  );
+}
+
 /** Build the default app from the environment. */
 export function createDefaultWebApp(options?: {
   api?: DomainApiClient;
@@ -835,7 +979,7 @@ export function createDefaultWebApp(options?: {
   const apiBaseUrl =
     process.env.DOMAINHUNTER_API_URL ?? "http://127.0.0.1:3000";
   const appOptions: WebAppOptions = {
-    api: options?.api ?? createApiClient({ baseUrl: apiBaseUrl }),
+    api: options?.api ?? createApiClient(apiClientOptionsFromEnv(apiBaseUrl)),
   };
   const authPassword = process.env.DOMAINHUNTER_PASSWORD;
   appOptions.authPassword =
@@ -848,7 +992,13 @@ export function createDefaultWebApp(options?: {
 if (import.meta.main) {
   const port = Number(process.env.PORT ?? 8080);
   const host = process.env.HOST ?? "127.0.0.1";
-  const app = createDefaultWebApp();
+  let app: WebApp;
+  try {
+    app = createDefaultWebApp();
+  } catch (error) {
+    console.error(`domainhunter-web: ${error instanceof Error ? error.message : "falha ao iniciar"}`);
+    process.exit(1);
+  }
   const server = createWebServer({ port, host, app });
   console.log(`domainhunter-web listening on http://${host}:${port}`);
   if (process.env.DOMAINHUNTER_PASSWORD == null) {

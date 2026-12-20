@@ -196,12 +196,37 @@ export interface DomainApiClient {
   }): Promise<{ applied: number; unknown: string[] }>;
   getSettings(): Promise<NotificationSettingsDto>;
   saveSettings(patch: { notificationEmail?: string | null; expirationNoticeDaysList?: number[] }): Promise<NotificationSettingsDto>;
+  listApiTokens(): Promise<ApiTokenDto[]>;
+  createApiToken(input: { name: string; scope: "read" | "write"; expiresInDays?: number }): Promise<CreatedApiTokenDto>;
+  revokeApiToken(id: string): Promise<void>;
 }
 
 export interface ApiClientOptions {
   baseUrl: string;
   /** Injectable for tests (defaults to global fetch). */
   fetchImpl?: typeof fetch;
+  /**
+   * Bearer token sent in `Authorization` on every API call. Lives only on the
+   * web server (`DOMAINHUNTER_API_TOKEN`); it is never rendered to the browser.
+   */
+  apiToken?: string;
+}
+
+/** Metadata of an API token (never includes the secret). */
+export interface ApiTokenDto {
+  id: string;
+  name: string;
+  prefix: string;
+  scope: "read" | "write";
+  createdAt: string;
+  expiresAt: string | null;
+  lastUsedAt: string | null;
+  revokedAt: string | null;
+}
+
+/** Creation response: the plain token is returned exactly once. */
+export interface CreatedApiTokenDto extends ApiTokenDto {
+  token: string;
 }
 
 export class ApiError extends Error {
@@ -233,15 +258,21 @@ async function readJson(res: Response): Promise<unknown> {
 
 export function createApiClient(options: ApiClientOptions): DomainApiClient {
   const base = normalizeBaseUrl(options.baseUrl);
-  const doFetch = options.fetchImpl ?? fetch;
+  const rawFetch = options.fetchImpl ?? fetch;
+  const apiToken = options.apiToken;
+  /** Every API call goes through here so the Bearer header is never forgotten. */
+  const doFetch: typeof fetch = (input, init) => {
+    const headers = new Headers(init?.headers);
+    if (apiToken != null && apiToken !== "") headers.set("authorization", `Bearer ${apiToken}`);
+    return rawFetch(input, { ...init, headers });
+  };
 
   async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     let res: Response;
     try {
-      res = await doFetch(`${base}${path}`, {
-        headers: { "content-type": "application/json", ...(init.headers ?? {}) },
-        ...init,
-      });
+      const headers = new Headers({ "content-type": "application/json" });
+      new Headers(init.headers).forEach((value, key) => headers.set(key, value));
+      res = await doFetch(`${base}${path}`, { ...init, headers });
     } catch (error) {
       throw new ApiError(0, error instanceof Error ? error.message : "network error", "network_error");
     }
@@ -421,6 +452,19 @@ export function createApiClient(options: ApiClientOptions): DomainApiClient {
         method: "PUT",
         body: JSON.stringify(patch),
       });
+    },
+    async listApiTokens() {
+      const body = await request<{ tokens: ApiTokenDto[] }>(`/api-tokens`);
+      return body.tokens;
+    },
+    async createApiToken(input) {
+      return request<CreatedApiTokenDto>(`/api-tokens`, {
+        method: "POST",
+        body: JSON.stringify(input),
+      });
+    },
+    async revokeApiToken(id: string) {
+      await request<unknown>(`/api-tokens/${encodeURIComponent(id)}`, { method: "DELETE" });
     },
   };
 }

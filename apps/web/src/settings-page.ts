@@ -67,7 +67,8 @@ export function renderSettingsPage(props: SettingsPageProps): string {
     <h1>Configurações de alertas</h1>
   </header>
   ${notices}
-  ${content}`;
+  ${content}
+  <p class="field-hint"><a href="${escapeHtml(actionBase)}/settings/tokens" data-testid="tokens-link">Gerenciar tokens de API</a></p>`;
 
   return pageShell({
     title: "DomainHunter — Configurações",

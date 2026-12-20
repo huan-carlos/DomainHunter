@@ -320,3 +320,68 @@ test("listTags returns the tag names", async () => {
   });
   assert.deepEqual(await client.listTags(), ["x", "y"]);
 });
+
+test("every API call carries the Bearer token (and it cannot be overridden)", async () => {
+  const seen: { url: string; method: string; auth: string | null }[] = [];
+  const client = createApiClient({
+    baseUrl: "http://api.test",
+    apiToken: "segredo-de-teste",
+    fetchImpl: async (url, init) => {
+      const headers = new Headers(init?.headers);
+      seen.push({ url: String(url), method: init?.method ?? "GET", auth: headers.get("authorization") });
+      const u = String(url);
+      if (u.includes("calendar.ics") || u.includes("export")) return new Response("x", { status: 200 });
+      if (u.endsWith("/domains") && init?.method === "POST") {
+        return jsonResponse({ id: "w", domain: "a.com.br", initialCheck: { succeeded: true, sources: {} } }, 201);
+      }
+      return jsonResponse({ domains: [], tags: [], tokens: [], events: [], results: [], notifications: [], preferences: [], channels: [] });
+    },
+  });
+  await client.getStats();
+  await client.listDomains();
+  await client.listTags();
+  await client.registerDomain("a.com.br");
+  await client.getCalendar();
+  await client.exportDomains("csv");
+  await client.importDomains("domain\na.com.br", "text/csv");
+  await client.listApiTokens();
+  await client.createApiToken({ name: "x", scope: "read" });
+  await client.revokeApiToken("id");
+  await client.getSettings();
+  assert.ok(seen.length >= 11);
+  for (const call of seen) assert.equal(call.auth, "Bearer segredo-de-teste", `${call.method} ${call.url}`);
+});
+
+test("without apiToken no Authorization header is sent", async () => {
+  let auth: string | null = "unset";
+  const client = createApiClient({
+    baseUrl: "http://api.test",
+    fetchImpl: async (_url, init) => {
+      auth = new Headers(init?.headers).get("authorization");
+      return jsonResponse({ domains: [] });
+    },
+  });
+  await client.listDomains();
+  assert.equal(auth, null);
+});
+
+test("token management client maps the API payloads", async () => {
+  const client = createApiClient({
+    baseUrl: "http://api.test",
+    apiToken: "t",
+    fetchImpl: async (url, init) => {
+      if (init?.method === "POST") {
+        assert.deepEqual(JSON.parse(String(init.body)), { name: "ci", scope: "write", expiresInDays: 7 });
+        return jsonResponse({ id: "1", name: "ci", prefix: "dh_x", scope: "write", token: "dh_secret" }, 201);
+      }
+      if (init?.method === "DELETE") {
+        assert.match(String(url), /\/api-tokens\/a%2Fb$/);
+        return jsonResponse({ id: "a/b" });
+      }
+      return jsonResponse({ tokens: [{ id: "1", name: "ci", prefix: "dh_x" }] });
+    },
+  });
+  assert.equal((await client.listApiTokens())[0]?.prefix, "dh_x");
+  assert.equal((await client.createApiToken({ name: "ci", scope: "write", expiresInDays: 7 })).token, "dh_secret");
+  await client.revokeApiToken("a/b");
+});
