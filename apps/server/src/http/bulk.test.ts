@@ -9,9 +9,10 @@ import {
   SqliteDomainWatchRepository,
   SqliteScheduledJobRepository,
   SqliteTagRepository,
+  createInitialCheckService,
 } from "@domainhunter/domain-core";
 import { createDomainApp, type DomainAppDeps } from "./app.ts";
-import { providers } from "./test-providers.ts";
+import { isavailProviderFixture, providers, rdapProviderFixture, whoisProviderFixture } from "./test-providers.ts";
 import { parseCsv } from "../application/csv.ts";
 
 function makeDeps(overrides: Partial<DomainAppDeps> = {}): DomainAppDeps {
@@ -117,6 +118,38 @@ describe("POST /domains/import", () => {
     assert.equal(a?.priority, "HIGH");
     assert.equal(a?.monitoringState, "PAUSED");
     assert.equal(deps.watches.findByDomain("c.com.br")?.priority, "LOW");
+  });
+
+  it("keeps the imported priority on later checks that change the status", async () => {
+    const deps = makeDeps();
+    await withApp(deps, async (base) => {
+      const csv = "domain;priority\nmanual.com.br;MEDIUM\nauto.com.br;\n";
+      const res = await post(base, "/domains/import", csv, "text/csv");
+      assert.equal(res.status, 200);
+    });
+    const manual = deps.watches.findByDomain("manual.com.br")!;
+    const auto = deps.watches.findByDomain("auto.com.br")!;
+    assert.equal(manual.priority, "MEDIUM");
+    assert.equal(auto.priority, "LOW");
+    assert.equal(manual.status, "REGISTERED");
+
+    // A later check finds the domains available: status becomes AVAILABLE,
+    // whose automatic priority is CRITICAL.
+    const at = "2026-08-12T12:00:00.000Z";
+    const service = createInitialCheckService({ watches: deps.watches, events: deps.events, clock: () => at });
+    for (const watch of [manual, auto]) {
+      const outcome = await service.run({
+        watchId: watch.id,
+        providers: {
+          whois: (d) => whoisProviderFixture("not-found", at).query(d),
+          rdap: (d) => rdapProviderFixture("not-found", at).query(d),
+          isavail: (d) => isavailProviderFixture("available", at).check(d),
+        },
+      });
+      assert.equal(outcome.watch?.status, "AVAILABLE");
+    }
+    assert.equal(deps.watches.findByDomain("manual.com.br")?.priority, "MEDIUM");
+    assert.equal(deps.watches.findByDomain("auto.com.br")?.priority, "CRITICAL");
   });
 
   it("requires the domain header", async () => {

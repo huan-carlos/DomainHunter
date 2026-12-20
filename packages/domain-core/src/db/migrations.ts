@@ -79,6 +79,15 @@ export const MIGRATIONS: readonly Migration[] = [
         ON notification_preferences(COALESCE(domain_watch_id, ''), event_type, channel)`);
     },
   },
+  {
+    version: 5,
+    name: "domain_watch_priority_manual",
+    up: (db) => {
+      if (!hasColumn(db, "domain_watches", "priority_manual")) {
+        db.exec("ALTER TABLE domain_watches ADD COLUMN priority_manual INTEGER NOT NULL DEFAULT 0");
+      }
+    },
+  },
 ];
 
 function currentVersion(db: DatabaseSync): number {

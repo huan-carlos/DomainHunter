@@ -35,6 +35,7 @@ describe("migrations", () => {
     runMigrations(db);
     assert.equal(userVersion(db), MIGRATIONS.length);
     assert.ok(columns(db, "notification_settings").includes("expiration_notice_days_list"));
+    assert.ok(columns(db, "domain_watches").includes("priority_manual"));
   });
 
   it("migrates a legacy database (schema.sql only) without losing data", () => {

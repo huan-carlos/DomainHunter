@@ -26,6 +26,8 @@ export interface DomainWatch {
   status: DomainWatchStatus;
   rawLastStatus: string | null;
   priority: WatchPriority;
+  /** True when the user chose the priority; automatic recalculation then keeps it. */
+  priorityManual?: boolean;
   monitoringState: MonitoringState;
   createdAt: string;
   lastCheckAt: string | null;

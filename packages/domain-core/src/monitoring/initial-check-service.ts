@@ -199,7 +199,8 @@ export function createInitialCheckService(deps: InitialCheckServiceDeps) {
     const updated = deps.watches.update(watch.id, {
       status: result.next.status,
       rawLastStatus: result.next.rawLastStatus,
-      priority: priorityForState(result.next.status),
+      // A priority chosen by the user (e.g. on import) is never recalculated.
+      priority: watch.priorityManual ? watch.priority : priorityForState(result.next.status),
       expirationAt: result.next.expirationAt,
       lastKnownOwner: result.next.lastKnownOwner,
       lastKnownOwnerId: result.next.lastKnownOwnerId,

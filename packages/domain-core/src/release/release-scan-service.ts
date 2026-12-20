@@ -168,7 +168,7 @@ export function createReleaseScanService(deps: ReleaseScanServiceDeps) {
       const changed = decision.statusChanged || decision.priorityElevated;
       const updated = deps.watches.update(watch.id, {
         status: decision.nextStatus,
-        priority: decision.priority,
+        priority: watch.priorityManual ? watch.priority : decision.priority,
         phase: "D",
         releaseProcessId: process.id,
         releaseStartAt: process.startAt,
