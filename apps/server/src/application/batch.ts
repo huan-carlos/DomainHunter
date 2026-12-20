@@ -93,10 +93,11 @@ export async function registerBatch(
             ? { domain, status: "created", id: outcome.watch.id, ...base }
             : { domain, status: "duplicate", id: outcome.watch.id, ...base };
       } catch (error) {
+        if (!(error instanceof BrDomainError)) console.error(`batch: unexpected error registering ${domain}`, error);
         results[index] = {
           domain,
           status: "invalid",
-          error: error instanceof Error ? error.message : String(error),
+          error: error instanceof BrDomainError ? error.message : "erro interno ao cadastrar o domínio",
           ...base,
         };
       }

@@ -15,7 +15,7 @@ function fakeRegister(existing: Set<string> = new Set()) {
     active -= 1;
     const watch = { id: `id-${domain}`, domain } as never;
     if (existing.has(domain)) return { kind: "already_watching", watch };
-    return { kind: "created", watch, events: [], jobId: "j", diagnostic: { succeeded: true, sources: {} as never } };
+    return { kind: "created", watch, events: [], jobId: "j", reactivated: false, diagnostic: { succeeded: true, sources: {} as never } };
   };
   return { register, calls, maxActive: () => maxActive };
 }
@@ -58,7 +58,7 @@ describe("registerBatch", () => {
     });
     assert.equal(out[0]?.line, 7);
     assert.equal(out[0]?.status, "invalid");
-    assert.equal(out[0]?.error, "boom");
+    assert.equal(out[0]?.error, "erro interno ao cadastrar o domínio"); // raw messages never reach the client
     assert.equal(MAX_BATCH_SIZE, 200);
   });
 });

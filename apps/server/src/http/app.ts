@@ -546,6 +546,7 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
           ? { approachingWindowMs: deps.approachingWindowMs }
           : {}),
         ...(deps.settings != null ? { settings: deps.settings } : {}),
+        ...(deps.tags != null ? { tags: deps.tags } : {}),
       });
     } catch (error) {
       if (error instanceof BrDomainError) {
@@ -603,12 +604,10 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
               ? { approachingWindowMs: deps.approachingWindowMs }
               : {}),
             ...(deps.settings != null ? { settings: deps.settings } : {}),
+            ...(deps.tags != null ? { tags: deps.tags } : {}),
           },
           options,
         );
-        if (result.kind === "created" && options.tags != null && deps.tags != null) {
-          deps.tags.setTags(result.watch.id, options.tags);
-        }
         return result;
       },
     });
@@ -1024,8 +1023,9 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
 
         sendJson(res, 404, { error: "not_found", path });
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        sendJson(res, 500, { error: "internal_error", message });
+        // Never echo driver/SQL messages to the client; log them instead.
+        console.error("unexpected error handling request", error);
+        sendJson(res, 500, { error: "internal_error", message: "Erro interno. Tente novamente." });
       }
     },
   };

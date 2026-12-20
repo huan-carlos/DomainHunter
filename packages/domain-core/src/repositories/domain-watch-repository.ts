@@ -51,6 +51,15 @@ export interface DomainWatchRepository {
   create(input: DomainWatchCreate): DomainWatch;
   findById(id: string): DomainWatch | null;
   findByDomain(domain: string): DomainWatch | null;
+  /** Like `findByDomain`, but also returns a logically removed watch. */
+  findByDomainIncludingDeleted(domain: string): DomainWatch | null;
+  /**
+   * Re-register a logically removed domain: clears `deleted_at` and resets
+   * monitoring (state, phase, last-check data) as in a fresh registration,
+   * keeping the row id so the event history stays attached. Null when no
+   * removed row exists for the id.
+   */
+  restore(id: string, input: DomainWatchCreate): DomainWatch | null;
   findAll(): DomainWatch[];
   findActiveDue(nextCheckAt: string): DomainWatch[];
   update(id: string, patch: Partial<DomainWatch>): DomainWatch | null;
@@ -182,6 +191,42 @@ export class SqliteDomainWatchRepository implements DomainWatchRepository {
       .prepare("SELECT * FROM domain_watches WHERE domain = ? AND deleted_at IS NULL")
       .get(domain) as Record<string, unknown> | undefined;
     return row ? fromRow(row) : null;
+  }
+
+  findByDomainIncludingDeleted(domain: string): DomainWatch | null {
+    const row = this.db
+      .prepare("SELECT * FROM domain_watches WHERE domain = ?")
+      .get(domain) as Record<string, unknown> | undefined;
+    return row ? fromRow(row) : null;
+  }
+
+  restore(id: string, input: DomainWatchCreate): DomainWatch | null {
+    const result = this.db
+      .prepare(
+        `UPDATE domain_watches SET
+           user_id = ?, status = ?, raw_last_status = ?, priority = ?, priority_manual = ?,
+           monitoring_state = ?, created_at = ?, last_check_at = NULL, next_check_at = ?,
+           expiration_at = NULL, last_known_owner = NULL, last_known_owner_id = NULL,
+           release_process_id = NULL, release_start_at = NULL, release_end_at = NULL,
+           last_whois_check_at = NULL, last_rdap_check_at = NULL, last_isavail_check_at = NULL,
+           last_successful_check_at = NULL, available_since = NULL, check_failure_count = 0,
+           phase = ?, client_versions = NULL, deleted_at = NULL, notes = ?
+         WHERE id = ? AND deleted_at IS NOT NULL`
+      )
+      .run(
+        input.userId,
+        input.status,
+        input.rawLastStatus ?? null,
+        input.priority,
+        input.priorityManual ? 1 : 0,
+        input.monitoringState ?? "ACTIVE",
+        now(),
+        input.nextCheckAt,
+        input.phase ?? "A",
+        input.notes ?? null,
+        id
+      );
+    return result.changes > 0 ? this.findById(id) : null;
   }
 
   findAll(): DomainWatch[] {

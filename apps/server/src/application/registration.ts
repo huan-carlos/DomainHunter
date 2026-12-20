@@ -25,6 +25,7 @@ import {
   type InitialCheckSource,
   type NotificationSettingsRepository,
   type PhaseFrequency,
+  type TagRepository,
   type ScheduledJobRepository,
   type WatchPriority,
 } from "@domainhunter/domain-core";
@@ -54,6 +55,8 @@ export interface RegistrationDeps {
   approachingWindowMs?: number;
   /** Notification settings: expiration notice lead times drive approaching events. */
   settings?: Pick<NotificationSettingsRepository, "get">;
+  /** Tag store: applies `options.tags` (and clears stale tags on reactivation). */
+  tags?: Pick<TagRepository, "setTags">;
 }
 
 export type SourceStatus = "ok" | "error" | "skipped";
@@ -70,6 +73,8 @@ export type RegisterResult =
       events: DomainEvent[];
       jobId: string;
       diagnostic: InitialCheckDiagnostic;
+      /** True when a previously removed domain was reactivated. */
+      reactivated: boolean;
     }
   | { kind: "already_watching"; watch: DomainWatch };
 
@@ -102,17 +107,28 @@ export async function registerDomain(
   }
 
   const createdAt = clock();
-  const watch = deps.watches.create({
+  const fields = {
     domain,
     userId: null,
-    status: "UNKNOWN",
+    status: "UNKNOWN" as const,
     priority: options.priority ?? "LOW",
     ...(options.priority != null ? { priorityManual: true } : {}),
     monitoringState: options.monitoringState ?? "ACTIVE",
     nextCheckAt: createdAt,
-    phase: "A",
+    phase: "A" as const,
     ...(options.notes != null ? { notes: options.notes } : {}),
-  });
+  };
+  // A removed domain keeps its row (domain is UNIQUE) and its event history:
+  // registering it again reactivates that row instead of inserting.
+  const removed = deps.watches.findByDomainIncludingDeleted(domain);
+  const watch =
+    (removed != null ? deps.watches.restore(removed.id, fields) : null) ?? deps.watches.create(fields);
+
+  if (deps.tags != null) {
+    const tags = options.tags ?? [];
+    // A fresh row has no tags; a reactivated one must drop the old ones.
+    if (tags.length > 0 || removed != null) deps.tags.setTags(watch.id, tags);
+  }
 
   deps.events.create({
     domainWatchId: watch.id,
@@ -160,6 +176,7 @@ export async function registerDomain(
       watch,
       events: [],
       jobId: job.id,
+      reactivated: removed != null,
       diagnostic: {
         succeeded: false,
         sources: { whois: "error", rdap: "error", isavail: "error" },
@@ -172,6 +189,7 @@ export async function registerDomain(
     watch: outcome.watch,
     events: [...outcome.events],
     jobId: job.id,
+    reactivated: removed != null,
     diagnostic: {
       succeeded: !outcome.technicalFailure,
       sources: outcome.sources,
