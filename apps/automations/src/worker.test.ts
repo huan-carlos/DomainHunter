@@ -517,3 +517,38 @@ describe("createWorker", () => {
     assert.equal(jobs.findById(job.id)?.status, "PENDING");
   });
 });
+
+describe("worker tick reentrancy", () => {
+  it("never runs two ticks at once when dispatch outlasts the poll interval", async () => {
+    const db = createInMemoryDatabase();
+    migrate(db);
+    let active = 0;
+    let maxActive = 0;
+    let started = 0;
+    const slow = async () => {
+      started += 1;
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      active -= 1;
+      return { attempted: 0, sent: 0, failed: 0, errors: [] };
+    };
+    const worker = createWorker(
+      { databasePath: ":memory:", pollIntervalMs: 5, workerId: "worker-reentrancy" },
+      {
+        jobs: new SqliteScheduledJobRepository(db),
+        notifications: {
+          processEvent: () => [],
+          processEvents: () => [],
+          dispatchPendingEmail: async () => ({ attempted: 0, sent: 0, failed: 0, errors: [] }),
+          dispatchPendingWebhooks: slow,
+        },
+      },
+    );
+    worker.start();
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    await worker.stop();
+    assert.equal(maxActive, 1);
+    assert.ok(started >= 2, "ticks resume after the slow one finishes");
+  });
+});

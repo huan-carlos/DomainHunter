@@ -52,6 +52,8 @@ export interface NotificationServiceDeps {
   clock?: () => string;
   /** Max delivery attempts for an email notification (default 3). */
   maxAttempts?: number;
+  /** How long a SENDING reservation lives before it is considered abandoned (default 5 min). */
+  sendingTimeoutMs?: number;
   /** Dedup bucket width in ms (default 1 hour, plan §5). */
   dedupBucketMs?: number;
 }
@@ -103,6 +105,7 @@ function noticeInfo(event: DomainEvent): { noticeDays?: number; expirationAt?: s
 export function createNotificationService(deps: NotificationServiceDeps): NotificationService {
   const clock = deps.clock ?? (() => new Date().toISOString());
   const maxAttempts = deps.maxAttempts ?? 3;
+  const sendingTimeoutMs = deps.sendingTimeoutMs ?? 5 * 60 * 1000;
   const bucketMs = deps.dedupBucketMs ?? 60 * 60 * 1000;
   const webhooks = deps.webhooks ?? [];
   const emailEnabled = deps.email != null && deps.emailTo != null && deps.emailTo.length > 0;
@@ -184,7 +187,15 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
     send: (watch: DomainWatch, event: DomainEvent) => Promise<void>,
     limit: number,
   ): Promise<DispatchSummary> {
-    const pending = deps.notifications.findPending(channel, limit);
+    const nowIso = clock();
+    // Rows abandoned in SENDING by a crashed dispatcher go back to the queue.
+    deps.notifications.recoverStale(
+      channel,
+      new Date(Date.parse(nowIso) - sendingTimeoutMs).toISOString(),
+    );
+    // Reserve atomically: overlapping dispatches never share a row. The
+    // reserved rows already carry the incremented `attempts`.
+    const pending = deps.notifications.claimPending(channel, nowIso, limit);
     const summary: DispatchSummary = { attempted: 0, sent: 0, failed: 0, errors: [] };
 
     for (const notification of pending) {
@@ -201,7 +212,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
         await send(watch, event);
         deps.notifications.update(notification.id, {
           status: "SENT",
-          attempts: notification.attempts + 1,
+          lockedAt: null,
           lastError: null,
           sentAt: clock(),
         });
@@ -219,12 +230,13 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
         summary.sent += 1;
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        const attempts = notification.attempts + 1;
+        const attempts = notification.attempts;
         const permanent = error instanceof WebhookDeliveryError && error.permanent;
         const failed = permanent || attempts >= notification.maxAttempts;
         deps.notifications.update(notification.id, {
           attempts,
           lastError: message,
+          lockedAt: null,
           status: failed ? "FAILED" : "PENDING",
         });
         summary.failed += failed ? 1 : 0;

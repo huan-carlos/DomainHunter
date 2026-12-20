@@ -416,3 +416,65 @@ describe("webhook channels", () => {
     assert.ok(events.some((e) => e.type === "NOTIFICATION_SENT" && e.newValue === "ntfy"));
   });
 });
+
+describe("webhook dispatch reservation", () => {
+  let db: DatabaseSync;
+
+  beforeEach(() => {
+    db = createInMemoryDatabase();
+    migrate(db);
+  });
+
+  it("two overlapping dispatches over the same rows send only once", async () => {
+    const { watch, event } = seed(db);
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let calls = 0;
+    const slow: WebhookProvider = {
+      channel: "ntfy",
+      async send() {
+        calls += 1;
+        await gate;
+      },
+    };
+    const service = makeWebhookService(db, [slow]);
+    service.processEvent(watch, event);
+    const a = service.dispatchPendingWebhooks();
+    const b = service.dispatchPendingWebhooks();
+    release();
+    const [ra, rb] = await Promise.all([a, b]);
+    assert.equal(calls, 1);
+    assert.equal(ra.sent + rb.sent, 1);
+    const n = new SqliteNotificationRepository(db).findByChannel("ntfy")[0]!;
+    assert.equal(n.status, "SENT");
+    assert.equal(n.attempts, 1);
+    assert.equal(n.lockedAt, null);
+  });
+
+  it("recovers a row stuck in SENDING after the timeout and delivers it", async () => {
+    const { watch, event } = seed(db);
+    let nowIso = FIXED_NOW;
+    const ntfy = new FakeWebhook("ntfy");
+    const repo = new SqliteNotificationRepository(db);
+    const service = createNotificationService({
+      notifications: repo,
+      events: new SqliteDomainEventRepository(db),
+      watches: new SqliteDomainWatchRepository(db),
+      webhooks: [ntfy],
+      clock: () => nowIso,
+    });
+    service.processEvent(watch, event);
+    // A dispatcher that crashed right after reserving the row.
+    assert.equal(repo.claimPending("ntfy", FIXED_NOW).length, 1);
+
+    nowIso = "2026-08-11T12:01:00.000Z";
+    assert.equal((await service.dispatchPendingWebhooks()).attempted, 0);
+    assert.equal(ntfy.calls, 0);
+
+    nowIso = "2026-08-11T12:10:00.000Z";
+    const summary = await service.dispatchPendingWebhooks();
+    assert.equal(summary.sent, 1);
+    assert.equal(ntfy.calls, 1);
+    assert.equal(repo.findByChannel("ntfy")[0]!.status, "SENT");
+  });
+});

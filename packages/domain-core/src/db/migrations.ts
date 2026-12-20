@@ -88,6 +88,18 @@ export const MIGRATIONS: readonly Migration[] = [
       }
     },
   },
+  {
+    version: 6,
+    name: "notification_dispatch_reservation_and_backoff",
+    up: (db) => {
+      if (!hasColumn(db, "notifications", "locked_at")) {
+        db.exec("ALTER TABLE notifications ADD COLUMN locked_at TEXT");
+      }
+      if (!hasColumn(db, "notifications", "next_attempt_at")) {
+        db.exec("ALTER TABLE notifications ADD COLUMN next_attempt_at TEXT");
+      }
+    },
+  },
 ];
 
 function currentVersion(db: DatabaseSync): number {

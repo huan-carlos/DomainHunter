@@ -153,10 +153,18 @@ export function createWorker(options: WorkerOptions, deps: WorkerDeps = {}): Wor
   /** In-flight ticks, awaited by `stop` so graceful shutdown drains work. */
   const inFlightTicks = new Set<Promise<void>>();
 
+  /** Reentrancy guard: an interval firing mid-tick is skipped, never stacked. */
+  let tickRunning = false;
+
   function runTick(): void {
+    if (tickRunning) return;
+    tickRunning = true;
     const promise = tick();
     inFlightTicks.add(promise);
-    void promise.finally(() => inFlightTicks.delete(promise));
+    void promise.finally(() => {
+      tickRunning = false;
+      inFlightTicks.delete(promise);
+    });
   }
 
   async function dispatch(job: ScheduledJob, now: string): Promise<void> {
