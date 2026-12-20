@@ -16,7 +16,7 @@ function watch(overrides: Partial<DomainWatch> = {}): DomainWatch {
     createdAt: "2026-01-01T00:00:00.000Z",
     lastCheckAt: null,
     nextCheckAt: "2026-01-02T00:00:00.000Z",
-    expirationAt: "2026-09-10T00:00:00.000Z",
+    expirationAt: "2026-09-10T12:00:00.000Z",
     lastKnownOwner: null,
     lastKnownOwnerId: null,
     releaseProcessId: null,
@@ -42,9 +42,9 @@ function process(overrides: Partial<ReleaseProcess> = {}): ReleaseProcess {
     sourceReference: "ref",
     startAt: null,
     endAt: null,
-    publicationAt: "2026-10-20T00:00:00.000Z",
-    candidatureWindowStartAt: "2026-10-01T00:00:00.000Z",
-    candidatureWindowEndAt: "2026-10-10T00:00:00.000Z",
+    publicationAt: "2026-10-20T12:00:00.000Z",
+    candidatureWindowStartAt: "2026-10-01T12:00:00.000Z",
+    candidatureWindowEndAt: "2026-10-10T12:00:00.000Z",
     status: "CANDIDATURE_OPEN",
     source: "registro.br",
     rawJson: null,
@@ -101,7 +101,7 @@ describe("generateCalendar", () => {
     const ics = gen([
       {
         watch: watch(),
-        releaseProcess: process({ candidatureWindowStartAt: null, startAt: "2026-10-02T00:00:00.000Z", publicationAt: null }),
+        releaseProcess: process({ candidatureWindowStartAt: null, startAt: "2026-10-02T12:00:00.000Z", publicationAt: null }),
       },
     ]);
     assert.match(ics, /DTSTART;VALUE=DATE:20261002\r\n/);
@@ -119,6 +119,27 @@ describe("generateCalendar", () => {
 
   it("skips domains without expiration date", () => {
     assert.equal(gen([{ watch: watch({ expirationAt: null }) }]).includes("BEGIN:VEVENT"), false);
+  });
+
+  it("uses the America/Sao_Paulo civil date for all-day events", () => {
+    const ics = gen([
+      {
+        watch: watch({ expirationAt: "2026-03-10T00:30:00.000Z" }),
+        releaseProcess: process({
+          candidatureWindowStartAt: "2026-10-01T02:59:59.000Z",
+          publicationAt: "2026-10-20T03:00:00.000Z",
+        }),
+      },
+    ]);
+    assert.match(ics, /DTSTART;VALUE=DATE:20260309\r\n/);
+    assert.match(ics, /DTEND;VALUE=DATE:20260310\r\n/);
+    assert.match(ics, /DTSTART;VALUE=DATE:20260930\r\n/);
+    assert.match(ics, /DTSTART;VALUE=DATE:20261020\r\n/);
+  });
+
+  it("keeps UIDs stable regardless of timezone conversion", () => {
+    const ics = gen([{ watch: watch({ expirationAt: "2026-03-10T00:30:00.000Z" }) }]);
+    assert.match(ics, /UID:w1-expiracao@domainhunter\r\n/);
   });
 
   it("is stable across two generations", () => {

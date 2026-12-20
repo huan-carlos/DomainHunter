@@ -55,16 +55,35 @@ export function foldIcalLine(line: string): string {
   return parts.map((part, index) => (index === 0 ? part : ` ${part}`)).join("\r\n");
 }
 
+const CALENDAR_TIME_ZONE = "America/Sao_Paulo";
+
+const civilDateFormat = new Intl.DateTimeFormat("en-CA", {
+  timeZone: CALENDAR_TIME_ZONE,
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
+
+/** Civil date (YYYYMMDD) of an instant in the America/Sao_Paulo time zone. */
+function civilDate(ms: number): string {
+  return civilDateFormat.format(new Date(ms)).replace(/-/g, "");
+}
+
 function icalDate(iso: string): string | null {
   const ms = Date.parse(iso);
   if (Number.isNaN(ms)) return null;
-  return new Date(ms).toISOString().slice(0, 10).replace(/-/g, "");
+  return civilDate(ms);
 }
 
 function nextDay(iso: string): string | null {
   const ms = Date.parse(iso);
   if (Number.isNaN(ms)) return null;
-  return icalDate(new Date(ms + 24 * 60 * 60 * 1000).toISOString());
+  // Add one day to the civil date (not to the instant) to stay DST-safe.
+  const today = civilDate(ms);
+  const next = new Date(
+    Date.UTC(Number(today.slice(0, 4)), Number(today.slice(4, 6)) - 1, Number(today.slice(6, 8)) + 1),
+  );
+  return next.toISOString().slice(0, 10).replace(/-/g, "");
 }
 
 function icalDateTimeUtc(iso: string): string {
