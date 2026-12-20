@@ -80,7 +80,7 @@ O servidor e o worker usam o mesmo caminho padrão para o banco local. No Docker
 | `DOMAINHUNTER_DB_PATH` | Caminho do banco SQLite compartilhado pelo servidor e worker |
 | `DOMAINHUNTER_API_URL` | Endereço da API usado pelo painel; padrão `http://127.0.0.1:3000` |
 | `HOST` e `PORT` | Endereço e porta de escuta de cada processo |
-| `INITIAL_CHECK_MIN_INTERVAL_MS` | Intervalo mínimo entre as consultas iniciais do cadastro em lote e da importação; padrão 500 ms. Ao receber `RATE_LIMIT` de uma fonte, o servidor pausa 5 s (dobrando até 60 s) antes da próxima consulta; o domínio é mantido e o worker tenta de novo |
+| `INITIAL_CHECK_MIN_INTERVAL_MS` | Lido pelo worker: intervalo mínimo entre as consultas iniciais (jobs `INITIAL`, inclusive os enfileirados por lote e importação); padrão 500 ms. Ao receber `RATE_LIMIT` de uma fonte, o worker pausa 5 s (dobrando até 60 s) antes da próxima consulta; o domínio é mantido e o job é tentado de novo |
 | `DOMAINHUNTER_POLL_MS` | Intervalo de consulta da fila pelo worker; padrão 5000 ms |
 | `DOMAINHUNTER_NOTIFICATION_EMAIL_TO` | Destinatário dos alertas por e-mail |
 | `DOMAINHUNTER_SMTP_*` | Configuração SMTP para envio por e-mail; sem host, os alertas ficam apenas no painel |
@@ -121,9 +121,9 @@ O script instala dependências com o lockfile, verifica os tipos em todos os pac
 | Método e rota | Função |
 | --- | --- |
 | `GET /health` | Estado do servidor |
-| `POST /domains` | Cadastra um domínio `.br` e executa a consulta inicial |
-| `POST /domains/batch` | Cadastra até 200 domínios: corpo `{ "domains": ["a.com.br", ...] }`. Responde 200 com `results`, um item por domínio: `{ domain, status: "created" \| "duplicate" \| "invalid", id?, error? }`. Um item inválido ou duplicado não impede os demais; as consultas iniciais rodam em sequência (uma por vez) para não sobrecarregar o WHOIS |
-| `POST /domains/import` | Importa a partir do corpo cru (máx. 1 MB) em `text/csv` ou `application/json` (array de strings ou de objetos com `domain`, `priority`, `monitoring_state`, `tags`, `notes`). Mesmo relatório do lote, com `line` para CSV. Veja o formato abaixo |
+| `POST /domains` | Cadastra um domínio `.br` e executa a consulta inicial. Um domínio removido anteriormente é reativado (mesmo `id`, monitoramento reiniciado, tags e notas substituídas, histórico de eventos preservado) |
+| `POST /domains/batch` | Cadastra até 200 domínios: corpo `{ "domains": ["a.com.br", ...] }`. Responde 200 com `results`, um item por domínio: `{ domain, status: "created" \| "duplicate" \| "invalid", id?, error? }`. Um item inválido ou duplicado não impede os demais; o cadastro é imediato: as consultas iniciais não rodam na requisição, ficam enfileiradas como jobs `INITIAL` e o worker as executa espaçadas (veja `INITIAL_CHECK_MIN_INTERVAL_MS`), então os domínios aparecem com estado `UNKNOWN` até o worker consultá-los. Domínios removidos são reativados |
+| `POST /domains/import` | Importa a partir do corpo cru (máx. 1 MB) em `text/csv` ou `application/json` (array de strings ou de objetos com `domain`, `priority`, `monitoring_state`, `tags`, `notes`). Mesmo relatório (e mesmo cadastro imediato com consultas enfileiradas) do lote, com `line` para CSV. Veja o formato abaixo |
 | `GET /domains/export?format=csv\|json` | Exporta todos os domínios não removidos (padrão `csv`) como anexo (`Content-Disposition: attachment`). O arquivo pode ser reimportado |
 | `GET /domains` | Lista domínios acompanhados, com `tags` e `notes`. Filtros combináveis na query string: `q` (trecho do domínio ou das notas), `tag` (repetível; o domínio precisa ter todas), `status`, `priority`, `monitoringState`; ordenação com `sort` (`domain`, `expiration_at`, `next_check_at`, `created_at`) e `order` (`asc` ou `desc`; valores nulos ficam no fim). Valor inválido responde 400 com `message` explicando o erro. Exemplo: `/domains?tag=cliente&priority=HIGH&sort=expiration_at&order=asc` |
 | `GET /tags` | Lista as tags em uso com a contagem de domínios: `{ "tags": [{ "name": "cliente", "count": 3 }] }` |

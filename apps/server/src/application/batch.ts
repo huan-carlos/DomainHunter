@@ -2,10 +2,10 @@
  * Batch registration (`POST /domains/batch`, `POST /domains/import`).
  *
  * Reuses the single-domain flow (`registerDomain`: normalization, `.br`
- * validation, duplicate detection and initial check) item by item. Items are
- * processed through a small worker pool (sequential by default) so a batch of
- * 200 never fires 200 simultaneous WHOIS/RDAP/ISAVAIL lookups. One bad item
- * never prevents the others.
+ * validation, duplicate detection) item by item. The HTTP layer asks it to
+ * defer the initial check, so every item only validates and inserts and the
+ * `INITIAL` jobs are left for the worker. One bad item never prevents the
+ * others.
  */
 import type { WatchPriority } from "@domainhunter/domain-core";
 import { BrDomainError, normalizeBrDomain } from "../domain/br-domain.ts";

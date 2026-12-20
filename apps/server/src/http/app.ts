@@ -59,7 +59,6 @@ import {
 import type { MonitoringPhase } from "@domainhunter/domain-core";
 import type { IsavailProvider, RdapProvider, WhoisProvider } from "@domainhunter/providers";
 import { BrDomainError, registerDomain, type RegisterOptions } from "../application/registration.ts";
-import type { InitialCheckLimiter } from "../application/initial-check-limiter.ts";
 import { MAX_BATCH_SIZE, registerBatch, type BatchItemInput } from "../application/batch.ts";
 import {
   exportCsv,
@@ -99,10 +98,6 @@ export interface DomainAppDeps {
   frequencies?: Partial<Record<MonitoringPhase, PhaseFrequency>>;
   /** Pre-expiration window for phase B derivation (defaults to 45 days). */
   approachingWindowMs?: number;
-  /** Max simultaneous initial checks in batch/import (defaults to 1). */
-  batchConcurrency?: number;
-  /** Spaces initial checks and backs off on RATE_LIMIT (batch/import only). */
-  initialCheckLimiter?: InitialCheckLimiter;
 }
 
 export interface DomainApp {
@@ -576,28 +571,21 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
     });
   }
 
-  /** Shared by batch and import: run items through the unit registration. */
+  /**
+   * Shared by batch and import. Domains are registered right away and their
+   * initial checks stay queued as `INITIAL` jobs: the worker runs them with its
+   * own spacing/retry, so the request never waits for provider queries.
+   */
   async function runBatch(items: BatchItemInput[]): Promise<unknown[]> {
     return registerBatch(items, {
-      ...(deps.batchConcurrency != null ? { concurrency: deps.batchConcurrency } : {}),
-      register: async (domain: string, options: RegisterOptions) => {
-        const limiter = deps.initialCheckLimiter;
-        // Duplicates cost no provider query, so only new domains pay the wait.
-        if (limiter != null && deps.watches.findByDomain(domain) == null) await limiter.wait();
-        const providers = limiter
-          ? {
-              whois: { query: limiter.wrap((d: string) => deps.providers.whois.query(d)) },
-              rdap: { query: limiter.wrap((d: string) => deps.providers.rdap.query(d)) },
-              isavail: { check: limiter.wrap((d: string) => deps.providers.isavail.check(d)) },
-            }
-          : deps.providers;
-        const result = await registerDomain(
+      register: (domain: string, options: RegisterOptions) =>
+        registerDomain(
           domain,
           {
             watches: deps.watches,
             events: deps.events,
             jobs: deps.jobs,
-            providers,
+            providers: deps.providers,
             ...(deps.clock != null ? { clock: deps.clock } : {}),
             ...(deps.frequencies != null ? { frequencies: deps.frequencies } : {}),
             ...(deps.approachingWindowMs != null
@@ -606,10 +594,8 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
             ...(deps.settings != null ? { settings: deps.settings } : {}),
             ...(deps.tags != null ? { tags: deps.tags } : {}),
           },
-          options,
-        );
-        return result;
-      },
+          { ...options, deferInitialCheck: true },
+        ),
     });
   }
 

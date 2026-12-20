@@ -612,3 +612,48 @@ describe("INITIAL handler notifies events emitted by the server (B1)", () => {
     assert.equal(created[0]?.channel, "dashboard");
   });
 });
+
+describe("worker draining and INITIAL spacing (B3)", () => {
+  it("drains every due job in a single tick", async () => {
+    const db = createInMemoryDatabase();
+    migrate(db);
+    const watches = new SqliteDomainWatchRepository(db);
+    const jobs = new SqliteScheduledJobRepository(db);
+    const handled: string[] = [];
+    for (let i = 0; i < 5; i++) {
+      const watch = watches.create({ domain: `fila${i}.com.br`, userId: null, status: "UNKNOWN", priority: "LOW", nextCheckAt: "2026-08-11T10:00:00.000Z" });
+      jobs.create({ domainWatchId: watch.id, kind: "INITIAL", runAt: "2026-08-11T10:00:00.000Z" });
+    }
+    const worker = createWorker(
+      { databasePath: ":memory:", pollIntervalMs: 1_000_000, workerId: "w" },
+      {
+        jobs,
+        clock: () => "2026-08-11T12:00:00.000Z",
+        handlers: { INITIAL: async (job) => void handled.push(job.id) },
+      },
+    );
+    worker.start();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await worker.stop();
+    assert.equal(handled.length, 5);
+  });
+
+  it("INITIAL handler waits on the limiter before each check and wraps the providers", async () => {
+    const { initialCheckHandler } = await import("./worker.ts");
+    const db = createInMemoryDatabase();
+    migrate(db);
+    const watches = new SqliteDomainWatchRepository(db);
+    const jobs = new SqliteScheduledJobRepository(db);
+    const watch = watches.create({ domain: "espaco.com.br", userId: null, status: "UNKNOWN", priority: "LOW", nextCheckAt: "2026-08-11T10:00:00.000Z" });
+    const job = jobs.create({ domainWatchId: watch.id, kind: "INITIAL", runAt: "2026-08-11T10:00:00.000Z" });
+    let waits = 0;
+    let wraps = 0;
+    const limiter = {
+      async wait() { waits += 1; },
+      wrap<A extends unknown[], R>(fn: (...args: A) => Promise<R>) { wraps += 1; return fn; },
+    };
+    await initialCheckHandler(db, undefined, { whois: async () => { throw new Error("offline"); } }, limiter)(job, "2026-08-11T12:00:00.000Z");
+    assert.equal(waits, 1);
+    assert.equal(wraps, 0, "custom providers are used as given");
+  });
+});

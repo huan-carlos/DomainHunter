@@ -19,7 +19,6 @@ import {
   createRdapClientV1,
   createWhoisClientV1,
 } from "@domainhunter/providers";
-import { createInitialCheckLimiter, minIntervalFromEnv } from "./application/initial-check-limiter.ts";
 import { createDomainApp, type DomainApp } from "./http/app.ts";
 
 export interface LexServerOptions {
@@ -70,9 +69,6 @@ export function createDefaultApp(options?: {
       rdap: createRdapClientV1(),
       isavail: createIsavailClientV1(),
     },
-    initialCheckLimiter: createInitialCheckLimiter({
-      minIntervalMs: minIntervalFromEnv(process.env),
-    }),
     ...(options?.clock != null ? { clock: options.clock } : {}),
   });
 }

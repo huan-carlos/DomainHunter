@@ -91,6 +91,12 @@ export interface RegisterOptions {
   /** Normalized tags and notes, applied by the caller that owns the tag store. */
   tags?: string[];
   notes?: string;
+  /**
+   * Skip the synchronous initial check: the domain is registered and its
+   * `INITIAL` job is left queued for the worker (batch and import, so a large
+   * request never waits for provider queries).
+   */
+  deferInitialCheck?: boolean;
 }
 
 export async function registerDomain(
@@ -147,6 +153,20 @@ export async function registerDomain(
     kind: "INITIAL",
     runAt: createdAt,
   });
+
+  if (options.deferInitialCheck === true) {
+    return {
+      kind: "created",
+      watch,
+      events: [],
+      jobId: job.id,
+      reactivated: removed != null,
+      diagnostic: {
+        succeeded: false,
+        sources: { whois: "skipped", rdap: "skipped", isavail: "skipped" },
+      },
+    };
+  }
 
   const checkService = createInitialCheckService({
     watches: deps.watches,
