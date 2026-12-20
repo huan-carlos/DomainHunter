@@ -23,8 +23,11 @@ import {
   type DomainWatch,
   type DomainWatchRepository,
   type InitialCheckSource,
+  type NotificationSettingsRepository,
   type PhaseFrequency,
+  type TagRepository,
   type ScheduledJobRepository,
+  type WatchPriority,
 } from "@domainhunter/domain-core";
 import type { IsavailProvider, RdapProvider, WhoisProvider } from "@domainhunter/providers";
 import type { MonitoringPhase } from "@domainhunter/domain-core";
@@ -48,8 +51,12 @@ export interface RegistrationDeps {
   clock?: () => string;
   /** Phase→frequency overrides (RNF-021). */
   frequencies?: Partial<Record<MonitoringPhase, PhaseFrequency>>;
-  /** Pre-expiration window for phase B derivation (defaults to 45 days). */
+  /** Pre-expiration window fallback when no settings are given (45 days). */
   approachingWindowMs?: number;
+  /** Notification settings: expiration notice lead times drive approaching events. */
+  settings?: Pick<NotificationSettingsRepository, "get">;
+  /** Tag store: applies `options.tags` (and clears stale tags on reactivation). */
+  tags?: Pick<TagRepository, "setTags">;
 }
 
 export type SourceStatus = "ok" | "error" | "skipped";
@@ -66,6 +73,8 @@ export type RegisterResult =
       events: DomainEvent[];
       jobId: string;
       diagnostic: InitialCheckDiagnostic;
+      /** True when a previously removed domain was reactivated. */
+      reactivated: boolean;
     }
   | { kind: "already_watching"; watch: DomainWatch };
 
@@ -74,9 +83,28 @@ export function normalizeDomain(input: string): string {
   return normalizeBrDomain(input);
 }
 
+export interface RegisterOptions {
+  /** Initial priority (default LOW). */
+  priority?: WatchPriority;
+  /** Pin the priority against recalculation (default: manual iff `priority` is given). */
+  priorityManual?: boolean;
+  /** Initial monitoring state (default ACTIVE). */
+  monitoringState?: "ACTIVE" | "PAUSED";
+  /** Normalized tags and notes, applied by the caller that owns the tag store. */
+  tags?: string[];
+  notes?: string;
+  /**
+   * Skip the synchronous initial check: the domain is registered and its
+   * `INITIAL` job is left queued for the worker (batch and import, so a large
+   * request never waits for provider queries).
+   */
+  deferInitialCheck?: boolean;
+}
+
 export async function registerDomain(
   domainInput: string,
   deps: RegistrationDeps,
+  options: RegisterOptions = {},
 ): Promise<RegisterResult> {
   const clock = deps.clock ?? (() => new Date().toISOString());
   const domain = normalizeDomain(domainInput);
@@ -87,15 +115,28 @@ export async function registerDomain(
   }
 
   const createdAt = clock();
-  const watch = deps.watches.create({
+  const fields = {
     domain,
     userId: null,
-    status: "UNKNOWN",
-    priority: "LOW",
-    monitoringState: "ACTIVE",
+    status: "UNKNOWN" as const,
+    priority: options.priority ?? "LOW",
+    ...((options.priorityManual ?? options.priority != null) ? { priorityManual: true } : {}),
+    monitoringState: options.monitoringState ?? "ACTIVE",
     nextCheckAt: createdAt,
-    phase: "A",
-  });
+    phase: "A" as const,
+    ...(options.notes != null ? { notes: options.notes } : {}),
+  };
+  // A removed domain keeps its row (domain is UNIQUE) and its event history:
+  // registering it again reactivates that row instead of inserting.
+  const removed = deps.watches.findByDomainIncludingDeleted(domain);
+  const watch =
+    (removed != null ? deps.watches.restore(removed.id, fields) : null) ?? deps.watches.create(fields);
+
+  if (deps.tags != null) {
+    const tags = options.tags ?? [];
+    // A fresh row has no tags; a reactivated one must drop the old ones.
+    if (tags.length > 0 || removed != null) deps.tags.setTags(watch.id, tags);
+  }
 
   deps.events.create({
     domainWatchId: watch.id,
@@ -106,7 +147,7 @@ export async function registerDomain(
     previousValue: null,
     newValue: domain,
     evidenceJson: JSON.stringify({ action: "register", domain }),
-    priority: "LOW",
+    priority: options.priority ?? "LOW",
   });
 
   const job = deps.jobs.create({
@@ -114,6 +155,20 @@ export async function registerDomain(
     kind: "INITIAL",
     runAt: createdAt,
   });
+
+  if (options.deferInitialCheck === true) {
+    return {
+      kind: "created",
+      watch,
+      events: [],
+      jobId: job.id,
+      reactivated: removed != null,
+      diagnostic: {
+        succeeded: false,
+        sources: { whois: "skipped", rdap: "skipped", isavail: "skipped" },
+      },
+    };
+  }
 
   const checkService = createInitialCheckService({
     watches: deps.watches,
@@ -123,6 +178,7 @@ export async function registerDomain(
     ...(deps.approachingWindowMs != null
       ? { approachingWindowMs: deps.approachingWindowMs }
       : {}),
+    ...(deps.settings != null ? { settings: deps.settings } : {}),
   });
   const outcome = await checkService.run({
     watchId: watch.id,
@@ -133,6 +189,7 @@ export async function registerDomain(
     },
   });
 
+
   if (!outcome.watch) {
     // The watch cannot have vanished mid-flight; treat as registration
     // completed with the initial UNKNOWN state.
@@ -141,6 +198,7 @@ export async function registerDomain(
       watch,
       events: [],
       jobId: job.id,
+      reactivated: removed != null,
       diagnostic: {
         succeeded: false,
         sources: { whois: "error", rdap: "error", isavail: "error" },
@@ -153,6 +211,7 @@ export async function registerDomain(
     watch: outcome.watch,
     events: [...outcome.events],
     jobId: job.id,
+    reactivated: removed != null,
     diagnostic: {
       succeeded: !outcome.technicalFailure,
       sources: outcome.sources,

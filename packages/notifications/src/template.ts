@@ -66,3 +66,11 @@ function escapeHtml(value: string): string {
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&#39;");
 }
+
+/** Plain title/body for chat and push webhooks (ntfy, Discord, Telegram, Apprise). */
+export function renderNotificationMessage(
+  input: NotificationEmailTemplateInput,
+): { title: string; body: string } {
+  const { subject, text } = renderNotificationEmail(input);
+  return { title: subject, body: text };
+}

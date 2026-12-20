@@ -91,6 +91,15 @@ export interface DomainStateTransition {
   /** Pre-expiration window; defaults to 45 days. */
   approachingWindowMs?: number;
   /**
+   * Configured expiration notice lead times in days (notification settings).
+   * When set, the pre-expiration window is the largest lead time and one
+   * DOMAIN_APPROACHING_EXPIRATION event is emitted per lead time reached.
+   * When omitted, the legacy single 45-day window is the fallback.
+   */
+  noticeDays?: readonly number[];
+  /** Lead times already emitted, with the expiration cycle they belong to. */
+  emittedNotices?: readonly { noticeDays: number; expirationAt: string }[];
+  /**
    * True when the whole check failed at the transport level (no valid
    * response from any source). Preserves the confirmed state (RNF-001).
    */
@@ -139,6 +148,27 @@ function deriveFromExpiration(
   return "REGISTERED";
 }
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Lead time to announce now: the smallest configured lead time reached that
+ * was not emitted yet in this expiration cycle. Lead times larger than one
+ * already emitted are superseded, so there is never a burst.
+ */
+export function pendingNoticeDays(
+  noticeDays: readonly number[],
+  emitted: readonly { noticeDays: number; expirationAt: string }[],
+  expirationAt: string | null,
+  now: string,
+): number | null {
+  if (expirationAt == null || isPastOrNow(expirationAt, now)) return null;
+  const remainingMs = epochMs(expirationAt) - epochMs(now);
+  const fired = emitted.filter((e) => e.expirationAt === expirationAt).map((e) => e.noticeDays);
+  const floor = fired.length > 0 ? Math.min(...fired) : Number.POSITIVE_INFINITY;
+  const candidates = noticeDays.filter((d) => remainingMs <= d * DAY_MS && d < floor);
+  return candidates.length > 0 ? Math.min(...candidates) : null;
+}
+
 function evidenceFor(observations: NormalizedDomainInfo[]): string {
   return JSON.stringify(
     observations.map((o) => ({
@@ -177,7 +207,37 @@ export function transitionDomainState(
   input: DomainStateTransition,
 ): DomainTransitionResult {
   const { current, observations, now } = input;
-  const approachingWindowMs = input.approachingWindowMs ?? DEFAULT_APPROACHING_WINDOW_MS;
+  const noticeDays = input.noticeDays && input.noticeDays.length > 0 ? input.noticeDays : null;
+  const approachingWindowMs = noticeDays
+    ? Math.max(...noticeDays) * DAY_MS
+    : (input.approachingWindowMs ?? DEFAULT_APPROACHING_WINDOW_MS);
+  const emittedNotices = input.emittedNotices ?? [];
+
+  /** One approaching-expiration event for the lead time reached (if any). */
+  function noticeEvents(
+    source: DomainEventSource,
+    sourceVersion: string,
+    previous: DomainWatchStatus,
+    observations: NormalizedDomainInfo[],
+    expirationAt: string | null,
+    now: string,
+  ): StateTransitionEvent[] {
+    if (!noticeDays) return [];
+    const due = pendingNoticeDays(noticeDays, emittedNotices, expirationAt, now);
+    if (due == null) return [];
+    return [
+      makeEvent(
+        "DOMAIN_APPROACHING_EXPIRATION",
+        source,
+        sourceVersion,
+        now,
+        previous,
+        "EXPIRATION_APPROACHING",
+        JSON.stringify({ noticeDays: due, expirationAt, observations: JSON.parse(evidenceFor(observations)) }),
+        "MEDIUM",
+      ),
+    ];
+  }
   const checkFailed = input.checkFailed ?? false;
   const events: StateTransitionEvent[] = [];
   const next: DomainStateSnapshot = { ...current };
@@ -383,7 +443,7 @@ export function transitionDomainState(
             null,
           ),
         );
-        if (derived === "EXPIRATION_APPROACHING") {
+        if (derived === "EXPIRATION_APPROACHING" && !noticeDays) {
           events.push(
             makeEvent(
               "DOMAIN_APPROACHING_EXPIRATION",
@@ -410,6 +470,11 @@ export function transitionDomainState(
             ),
           );
         }
+      }
+      if (derived === "EXPIRATION_APPROACHING") {
+        events.push(
+          ...noticeEvents(isavailObs!.source, isavailObs!.sourceVersion, next.status, observations, next.expirationAt, now),
+        );
       }
       next.status = derived;
       next.availableSince = null;
@@ -442,7 +507,7 @@ export function transitionDomainState(
             null,
           ),
         );
-        if (derived === "EXPIRATION_APPROACHING") {
+        if (derived === "EXPIRATION_APPROACHING" && !noticeDays) {
           events.push(
             makeEvent(
               "DOMAIN_APPROACHING_EXPIRATION",
@@ -469,6 +534,18 @@ export function transitionDomainState(
             ),
           );
         }
+      }
+      if (derived === "EXPIRATION_APPROACHING") {
+        events.push(
+          ...noticeEvents(
+            cadastral?.source ?? "system",
+            cadastral?.sourceVersion ?? DOMAIN_STATE_MACHINE_VERSION,
+            next.status,
+            observations,
+            next.expirationAt,
+            now,
+          ),
+        );
       }
       next.status = derived;
     }

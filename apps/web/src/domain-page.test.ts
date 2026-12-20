@@ -33,6 +33,8 @@ function makeWatch(overrides: Partial<DomainWatchDto> = {}): DomainWatchDto {
     availableSince: null,
     checkFailureCount: 0,
     clientVersions: null,
+    tags: [],
+    notes: null,
     ...overrides,
   };
 }
@@ -107,6 +109,11 @@ describe("renderDomainPage", () => {
     assert.match(html, /Confiança/);
   });
 
+  it("links to the per-domain calendar export", () => {
+    const html = renderDomainPage({ watch: makeWatch({ id: "w 1" }), events: [], actionBase: "/app", registrarUrl: "" });
+    assert.match(html, /href="\/app\/calendar\.ics\?domain=w%201"[^>]*>Exportar calendário \(\.ics\)/);
+  });
+
   it("renders available state with priority and availableSince", () => {
     const watch = makeWatch({
       status: "AVAILABLE",
@@ -158,5 +165,28 @@ describe("renderDomainPage", () => {
     assert.match(notice, /Consulta enfileirada\./);
     const error = renderDomainPage({ watch, events: [], actionBase: "", registrarUrl: "", error: "monitoringState inválido." });
     assert.match(error, /monitoringState inválido\./);
+  });
+});
+
+describe("tags and notes section", () => {
+  it("shows tags and notes with an edit form, escaping user text", () => {
+    const html = renderDomainPage({
+      watch: makeWatch({ tags: ["vip", "<script>alert(1)</script>"], notes: "<script>alert(2)</script>\nlinha 2" }),
+      events: [],
+      actionBase: "",
+      registrarUrl: "https://registro.br",
+    });
+    assert.match(html, /data-testid="details-form"/);
+    assert.match(html, /action="\/domains\/watch-1\/details"/);
+    assert.match(html, /class="tag-chip"[^>]*>vip</);
+    assert.doesNotMatch(html, /<script>alert/);
+    assert.match(html, /&lt;script&gt;alert\(2\)&lt;\/script&gt;/);
+    assert.match(html, /value="vip, &lt;script&gt;/);
+  });
+
+  it("shows placeholders when empty", () => {
+    const html = renderDomainPage({ watch: makeWatch(), events: [], actionBase: "", registrarUrl: "x" });
+    assert.match(html, /Sem tags/);
+    assert.match(html, /Sem notas/);
   });
 });

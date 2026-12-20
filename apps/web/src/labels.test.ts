@@ -66,3 +66,20 @@ test("filter lists cover the brief §20 buckets", () => {
     assert.ok(priorityKeys.includes(key), `missing priority filter ${key}`);
   }
 });
+
+import { PREFERENCE_EVENT_TYPES } from "@domainhunter/domain-core";
+import { channelLabel, eventTypeLabel, EVENT_TYPE_LABELS } from "./labels.ts";
+
+test("every notifiable event type has a Portuguese label", () => {
+  for (const type of PREFERENCE_EVENT_TYPES) {
+    assert.ok(EVENT_TYPE_LABELS[type], `missing label for ${type}`);
+  }
+  assert.equal(eventTypeLabel("DOMAIN_AVAILABLE"), "Disponível para registro");
+  assert.equal(eventTypeLabel("SOMETHING_NEW"), "something new");
+});
+
+test("channelLabel names channels in Portuguese", () => {
+  assert.equal(channelLabel("dashboard"), "Painel");
+  assert.equal(channelLabel("email"), "E-mail");
+  assert.equal(channelLabel("other"), "other");
+});

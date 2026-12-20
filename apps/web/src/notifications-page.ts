@@ -8,6 +8,7 @@
  * (plan §11: fetch + SSR, no SPA).
  */
 import type { NotificationDto } from "./api.ts";
+import { eventTypeLabel } from "./labels.ts";
 import {
   escapeHtml,
   formatDateTime,
@@ -26,31 +27,6 @@ export interface NotificationsPageProps {
   error?: string | null;
 }
 
-const EVENT_TYPE_LABELS: Record<string, string> = {
-  DOMAIN_CREATED_MONITOR: "Monitoramento iniciado",
-  DOMAIN_STATUS_CHANGED: "Estado alterado",
-  DOMAIN_RENEWED: "Renovação detectada",
-  DOMAIN_EXPIRATION_CHANGED: "Expiração alterada",
-  DOMAIN_APPROACHING_EXPIRATION: "Expiração próxima",
-  DOMAIN_POST_EXPIRATION: "Entrou em pós-expiração",
-  DOMAIN_RELEASE_DETECTED: "Liberação detectada",
-  DOMAIN_ENTERED_RELEASE: "Em processo de liberação",
-  CANDIDATURE_WINDOW_OPEN: "Janela de candidatura aberta",
-  CANDIDATURE_WINDOW_CLOSED: "Janela de candidatura fechada",
-  COMPETITIVE_PROCESS_DETECTED: "Processo competitivo detectado",
-  RELEASE_RESULT_PUBLISHED: "Resultado da liberação publicado",
-  DOMAIN_AVAILABLE: "Disponível para registro",
-  DOMAIN_UNAVAILABLE: "Indisponível",
-  CHECK_SUCCEEDED: "Consulta bem-sucedida",
-  CHECK_FAILED: "Falha de consulta",
-  NOTIFICATION_SENT: "Notificação enviada",
-  EXPIRATION_APPROACHING: "Expiração próxima",
-  RELEASE_DETECTED: "Liberação detectada",
-  RELEASE_CANDIDATURE_OPEN: "Candidatura aberta",
-  RELEASE_COMPETITIVE: "Liberação competitiva",
-  RELEASE_CLOSED: "Liberação encerrada",
-};
-
 export const PRIORITY_LABELS: Record<string, string> = {
   CRITICAL: "Crítica",
   HIGH: "Alta",
@@ -60,9 +36,7 @@ export const PRIORITY_LABELS: Record<string, string> = {
 
 function eventLabel(eventType: string | null): string {
   if (eventType == null) return "—";
-  return (
-    EVENT_TYPE_LABELS[eventType] ?? eventType.replaceAll("_", " ").toLowerCase()
-  );
+  return eventTypeLabel(eventType);
 }
 
 export function renderNotificationsPage(props: NotificationsPageProps): string {
@@ -136,7 +110,7 @@ export function renderNotificationsPage(props: NotificationsPageProps): string {
 
   const body = `
   <header class="page-head">
-    <a class="back" href="${escapeHtml(actionBase)}/domains">← Dashboard</a>
+    <a class="back" href="${escapeHtml(actionBase)}/domains">← Domínios</a>
     <h1>Notificações</h1>
   </header>
   ${notices}

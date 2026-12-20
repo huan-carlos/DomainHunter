@@ -1,3 +1,29 @@
+# Variáveis de canais de notificação, compartilhadas por `server` (que decide
+# quais canais a matriz de preferências oferece) e `automations` (que entrega).
+# Os valores vêm do .env; nada sensível fica neste arquivo.
+x-notification-env: &notification-env
+  DOMAINHUNTER_NOTIFICATION_EMAIL_TO: ${DOMAINHUNTER_NOTIFICATION_EMAIL_TO:-}
+  DOMAINHUNTER_SMTP_HOST: ${DOMAINHUNTER_SMTP_HOST:-}
+  DOMAINHUNTER_SMTP_PORT: ${DOMAINHUNTER_SMTP_PORT:-587}
+  DOMAINHUNTER_SMTP_SECURE: ${DOMAINHUNTER_SMTP_SECURE:-false}
+  DOMAINHUNTER_SMTP_USER: ${DOMAINHUNTER_SMTP_USER:-}
+  DOMAINHUNTER_SMTP_PASS: ${DOMAINHUNTER_SMTP_PASS:-}
+  DOMAINHUNTER_SMTP_FROM: ${DOMAINHUNTER_SMTP_FROM:-}
+  # Canais de webhook: vazios mantêm o canal desativado.
+  NTFY_URL: ${NTFY_URL:-}
+  NTFY_TOPIC: ${NTFY_TOPIC:-}
+  NTFY_TOKEN: ${NTFY_TOKEN:-}
+  NTFY_USER: ${NTFY_USER:-}
+  NTFY_PASSWORD: ${NTFY_PASSWORD:-}
+  DISCORD_WEBHOOK_URL: ${DISCORD_WEBHOOK_URL:-}
+  TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+  TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+  TELEGRAM_API_URL: ${TELEGRAM_API_URL:-}
+  APPRISE_API_URL: ${APPRISE_API_URL:-}
+  APPRISE_URLS: ${APPRISE_URLS:-}
+  APPRISE_KEY: ${APPRISE_KEY:-}
+  APPRISE_TAG: ${APPRISE_TAG:-}
+
 services:
   server:
     container_name: domainhunter-server
@@ -9,6 +35,7 @@ services:
       HOST: 0.0.0.0
       PORT: "3000"
       DOMAINHUNTER_DB_PATH: /data/domainhunter.sqlite
+      <<: *notification-env
     volumes:
       - domainhunter-data:/data
     restart: unless-stopped
@@ -52,13 +79,8 @@ services:
       DOMAINHUNTER_DB_PATH: /data/domainhunter.sqlite
       DOMAINHUNTER_POLL_MS: ${DOMAINHUNTER_POLL_MS:-5000}
       DOMAINHUNTER_WORKER_ID: ${DOMAINHUNTER_WORKER_ID:-automations-1}
-      DOMAINHUNTER_NOTIFICATION_EMAIL_TO: ${DOMAINHUNTER_NOTIFICATION_EMAIL_TO:-}
-      DOMAINHUNTER_SMTP_HOST: ${DOMAINHUNTER_SMTP_HOST:-}
-      DOMAINHUNTER_SMTP_PORT: ${DOMAINHUNTER_SMTP_PORT:-587}
-      DOMAINHUNTER_SMTP_SECURE: ${DOMAINHUNTER_SMTP_SECURE:-false}
-      DOMAINHUNTER_SMTP_USER: ${DOMAINHUNTER_SMTP_USER:-}
-      DOMAINHUNTER_SMTP_PASS: ${DOMAINHUNTER_SMTP_PASS:-}
-      DOMAINHUNTER_SMTP_FROM: ${DOMAINHUNTER_SMTP_FROM:-}
+      INITIAL_CHECK_MIN_INTERVAL_MS: ${INITIAL_CHECK_MIN_INTERVAL_MS:-500}
+      <<: *notification-env
     volumes:
       - domainhunter-data:/data
     depends_on:

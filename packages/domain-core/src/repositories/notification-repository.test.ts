@@ -159,4 +159,60 @@ describe("SqliteNotificationRepository", () => {
     assert.equal(repo.markRead(notification.id, "2026-08-11T12:06:00.000Z"), false);
     assert.equal(repo.findById(notification.id)?.readAt, "2026-08-11T12:05:00.000Z");
   });
+  describe("reservation (claimPending / recoverStale)", () => {
+    const T0 = "2026-08-11T12:00:00.000Z";
+    const T1 = "2026-08-11T12:10:00.000Z";
+
+    function pending(key: string, extra: { maxAttempts?: number } = {}) {
+      return repo.create({
+        domainWatchId: watchId,
+        domainEventId: eventId,
+        channel: "ntfy",
+        priority: "CRITICAL",
+        dedupKey: key,
+        ...extra,
+      });
+    }
+
+    it("claims rows atomically: a second claim over the same rows gets nothing", () => {
+      const a = pending("a");
+      pending("b");
+      const first = repo.claimPending("ntfy", T0, 10);
+      assert.equal(first.length, 2);
+      assert.ok(first.every((n) => n.status === "SENDING" && n.lockedAt === T0));
+      assert.equal(first.find((n) => n.id === a.id)?.attempts, 1);
+      assert.deepEqual(repo.claimPending("ntfy", T0, 10), []);
+      assert.equal(repo.findPending("ntfy").length, 0);
+    });
+
+    it("honours the limit and orders by creation", () => {
+      const a = pending("a");
+      pending("b");
+      const claimed = repo.claimPending("ntfy", T0, 1);
+      assert.deepEqual(claimed.map((n) => n.id), [a.id]);
+    });
+
+    it("skips rows whose next_attempt_at is in the future", () => {
+      const a = pending("a");
+      repo.update(a.id, { nextAttemptAt: T1 });
+      assert.deepEqual(repo.findPending("ntfy", 10, T0), []);
+      assert.deepEqual(repo.claimPending("ntfy", T0, 10), []);
+      assert.equal(repo.claimPending("ntfy", T1, 10).length, 1);
+    });
+
+    it("recovers rows stuck in SENDING, failing those out of attempts", () => {
+      const a = pending("a");
+      const b = pending("b", { maxAttempts: 1 });
+      repo.claimPending("ntfy", T0, 10);
+      assert.equal(repo.recoverStale("ntfy", "2026-08-11T11:59:00.000Z"), 0);
+      assert.equal(repo.recoverStale("ntfy", T1), 2);
+      const ra = repo.findById(a.id)!;
+      assert.equal(ra.status, "PENDING");
+      assert.equal(ra.lockedAt, null);
+      assert.equal(ra.attempts, 1);
+      const rb = repo.findById(b.id)!;
+      assert.equal(rb.status, "FAILED");
+      assert.match(rb.lastError ?? "", /interrompid/);
+    });
+  });
 });

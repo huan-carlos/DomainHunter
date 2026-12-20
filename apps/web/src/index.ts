@@ -29,13 +29,17 @@ import {
 } from "./auth.ts";
 import { validateBrDomain } from "./br-validation.ts";
 import { renderErrorPage } from "./design-system.ts";
-import { parseFilters } from "./domains.ts";
+import { parseFilters, toListQuery } from "./domains.ts";
 import { renderDomainPage } from "./domain-page.ts";
 import { renderListPage } from "./list-page.ts";
+import { renderImportPage, toImportCsv } from "./import-page.ts";
 import { renderLoginPage } from "./login-page.ts";
+import { parseNoticeDays } from "./notice-days.ts";
 import { renderNotificationsPage } from "./notifications-page.ts";
+import { renderPreferencesPage, rulesFromForm } from "./preferences-page.ts";
 import { renderRegisterForm, renderRegisterResult } from "./register-page.ts";
 import { renderSettingsPage } from "./settings-page.ts";
+import { renderStatsPage } from "./stats-page.ts";
 
 export interface WebAppOptions {
   api: DomainApiClient;
@@ -69,15 +73,18 @@ function redirect(res: ServerResponse, location: string): void {
   res.end();
 }
 
+const MAX_IMPORT_FORM_BYTES = 3 * 1024 * 1024;
+
 async function readFormBody(
   req: IncomingMessage,
+  maxBytes: number = MAX_BODY_BYTES,
 ): Promise<Record<string, string>> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
     const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     size += buffer.length;
-    if (size > MAX_BODY_BYTES) {
+    if (size > maxBytes) {
       const error = new Error("body too large");
       Object.assign(error, { code: "BODY_TOO_LARGE" });
       throw error;
@@ -91,6 +98,32 @@ async function readFormBody(
     result[key] = value;
   }
   return result;
+}
+
+const MAX_BULK_FORM_BYTES = 128 * 1024;
+
+/** Like `readFormBody` but keeps repeated fields (checkbox groups). */
+async function readFormParams(
+  req: IncomingMessage,
+  maxBytes: number = MAX_BODY_BYTES,
+): Promise<URLSearchParams> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    size += buffer.length;
+    if (size > maxBytes) {
+      const error = new Error("body too large");
+      Object.assign(error, { code: "BODY_TOO_LARGE" });
+      throw error;
+    }
+    chunks.push(buffer);
+  }
+  return new URLSearchParams(Buffer.concat(chunks).toString("utf8"));
+}
+
+function apiMessage(error: unknown, fallback: string): string {
+  return error instanceof ApiError ? error.message : fallback;
 }
 
 /**
@@ -130,7 +163,7 @@ export function createWebApp(options: WebAppOptions): WebApp {
 
         if (method === "GET" && path === "/login") {
           if (authSecret == null) {
-            redirect(res, `${actionBase}/domains`);
+            redirect(res, `${actionBase}/`);
             return;
           }
           const rawNext = url.searchParams.get("next");
@@ -142,14 +175,14 @@ export function createWebApp(options: WebAppOptions): WebApp {
 
         if (method === "POST" && path === "/login") {
           if (authSecret == null) {
-            redirect(res, `${actionBase}/domains`);
+            redirect(res, `${actionBase}/`);
             return;
           }
           const form = await readFormBody(req);
           const password = form["password"] ?? "";
           const rawNext = form["next"] ?? "";
           const next =
-            rawNext !== "" && isSafeNextPath(rawNext) ? rawNext : "/domains";
+            rawNext !== "" && isSafeNextPath(rawNext) ? rawNext : "/";
           if (authPassword != null && passwordMatches(password, authPassword)) {
             res.setHeader(
               "set-cookie",
@@ -158,7 +191,7 @@ export function createWebApp(options: WebAppOptions): WebApp {
             redirect(res, `${actionBase}${next}`);
             return;
           }
-          const nextAfterError = next === "/domains" ? null : next;
+          const nextAfterError = next === "/" ? null : next;
           sendHtml(
             res,
             401,
@@ -178,12 +211,82 @@ export function createWebApp(options: WebAppOptions): WebApp {
         }
 
         if (method === "GET" && path === "/") {
-          redirect(res, `${actionBase}/domains`);
+          const stats = await options.api.getStats();
+          sendHtml(res, 200, renderStatsPage({ stats, actionBase }));
           return;
         }
 
         if (method === "GET" && path === "/domains/new") {
           sendHtml(res, 200, renderRegisterForm({ actionBase }));
+          return;
+        }
+
+        if (method === "GET" && path === "/domains/import") {
+          sendHtml(res, 200, renderImportPage({ actionBase }));
+          return;
+        }
+
+        if (method === "POST" && path === "/domains/import") {
+          let value = "";
+          try {
+            const form = await readFormBody(req, MAX_IMPORT_FORM_BYTES);
+            value = form["list"] ?? "";
+          } catch {
+            sendHtml(
+              res,
+              413,
+              renderImportPage({ actionBase, error: "Arquivo grande demais (máximo 1 MB)." }),
+            );
+            return;
+          }
+          if (value.trim() === "") {
+            sendHtml(
+              res,
+              400,
+              renderImportPage({ actionBase, value, error: "Cole uma lista ou carregue um arquivo." }),
+            );
+            return;
+          }
+          const { csv, headerAdded } = toImportCsv(value);
+          try {
+            const { results } = await options.api.importDomains(csv, "text/csv");
+            sendHtml(
+              res,
+              200,
+              renderImportPage({ actionBase, value, results, lineOffset: headerAdded ? 1 : 0 }),
+            );
+          } catch (error) {
+            const message =
+              error instanceof ApiError
+                ? error.message
+                : "Não foi possível importar os domínios. Tente novamente.";
+            sendHtml(
+              res,
+              error instanceof ApiError && error.status >= 400 && error.status < 500 ? 400 : 502,
+              renderImportPage({ actionBase, value, error: message }),
+            );
+          }
+          return;
+        }
+
+        if (method === "GET" && path === "/domains/export") {
+          const format = url.searchParams.get("format") === "json" ? "json" : "csv";
+          try {
+            const body = await options.api.exportDomains(format);
+            res.writeHead(200, {
+              "content-type":
+                format === "csv" ? "text/csv; charset=utf-8" : "application/json; charset=utf-8",
+              "content-disposition": `attachment; filename="domainhunter-domains.${format}"`,
+              connection: "close",
+            });
+            res.end(body);
+          } catch {
+            sendHtml(
+              res,
+              502,
+              renderErrorPage("Exportação indisponível", "Não foi possível exportar os domínios."),
+            );
+          }
           return;
         }
 
@@ -243,9 +346,78 @@ export function createWebApp(options: WebAppOptions): WebApp {
         }
 
         if (method === "GET" && path === "/domains") {
-          const { domains } = await options.api.listDomains();
           const filters = parseFilters(url.searchParams);
-          sendHtml(res, 200, renderListPage({ domains, actionBase, filters }));
+          const { domains } = await options.api.listDomains(toListQuery(filters));
+          const filtered =
+            filters.query !== "" ||
+            filters.tags.length > 0 ||
+            filters.status !== "all" ||
+            filters.priority !== "all";
+          // Tag options and the unfiltered total are best-effort: the list still renders without them.
+          let allTags: string[] | undefined;
+          try {
+            allTags = await options.api.listTags();
+          } catch {
+            allTags = undefined;
+          }
+          let total = domains.length;
+          if (filtered) {
+            try {
+              total = Math.max((await options.api.getStats()).totals.domains, domains.length);
+            } catch {
+              total = domains.length;
+            }
+          }
+          let alertChannels: string[] | undefined;
+          try {
+            alertChannels = (await options.api.getNotificationPreferences()).channels;
+          } catch {
+            alertChannels = undefined;
+          }
+          const applied = Number(url.searchParams.get("applied"));
+          const notice =
+            url.searchParams.get("notice") === "alerts-set" && Number.isInteger(applied)
+              ? `Alerta definido para ${applied} domínio(s).`
+              : null;
+          sendHtml(
+            res,
+            200,
+            renderListPage({
+              domains,
+              total,
+              ...(allTags != null ? { allTags } : {}),
+              actionBase,
+              filters,
+              notice,
+              ...(alertChannels != null ? { alertChannels } : {}),
+            }),
+          );
+          return;
+        }
+
+        if (method === "GET" && path === "/calendar.ics") {
+          const domainId = url.searchParams.get("domain");
+          try {
+            const calendar = await options.api.getCalendar(
+              domainId != null && domainId !== "" ? domainId : undefined,
+            );
+            res.writeHead(200, {
+              "content-type": "text/calendar; charset=utf-8",
+              "content-disposition": 'attachment; filename="domainhunter.ics"',
+              connection: "close",
+            });
+            res.end(calendar);
+          } catch (error) {
+            const status = error instanceof ApiError && error.status === 404 ? 404 : 502;
+            sendHtml(
+              res,
+              status,
+              renderErrorPage(
+                "Calendário indisponível",
+                "Não foi possível gerar o calendário.",
+              ),
+            );
+          }
           return;
         }
 
@@ -324,6 +496,81 @@ export function createWebApp(options: WebAppOptions): WebApp {
           return;
         }
 
+        if (method === "GET" && path === "/notifications/preferences") {
+          const notice = url.searchParams.get("notice") === "saved" ? "Preferências salvas." : null;
+          try {
+            const matrix = await options.api.getNotificationPreferences();
+            sendHtml(res, 200, renderPreferencesPage({ matrix, actionBase, notice }));
+          } catch (error) {
+            sendHtml(
+              res,
+              502,
+              renderPreferencesPage({
+                matrix: null,
+                actionBase,
+                error: apiMessage(error, "Não foi possível carregar as preferências."),
+              }),
+            );
+          }
+          return;
+        }
+
+        if (method === "POST" && path === "/notifications/preferences") {
+          const form = await readFormParams(req);
+          try {
+            const current = await options.api.getNotificationPreferences();
+            await options.api.saveNotificationPreferences(rulesFromForm(current, form, "global"));
+            redirect(res, `${actionBase}/notifications/preferences?notice=saved`);
+          } catch (error) {
+            sendHtml(
+              res,
+              error instanceof ApiError && error.status === 400 ? 400 : 502,
+              renderPreferencesPage({
+                matrix: null,
+                actionBase,
+                error: apiMessage(error, "Não foi possível salvar as preferências."),
+              }),
+            );
+          }
+          return;
+        }
+
+        if (method === "POST" && path === "/notifications/preferences/bulk") {
+          let form: URLSearchParams;
+          try {
+            form = await readFormParams(req, MAX_BULK_FORM_BYTES);
+          } catch {
+            sendHtml(res, 413, renderErrorPage("Seleção grande demais", "Selecione menos domínios."));
+            return;
+          }
+          const domainIds = form.getAll("domainId");
+          const enabled = form.get("enabled");
+          try {
+            if (domainIds.length === 0) {
+              throw new ApiError(400, "Selecione ao menos um domínio.", "invalid_preferences");
+            }
+            const result = await options.api.bulkSetNotificationPreference({
+              domainIds,
+              eventType: form.get("eventType") ?? "",
+              channel: form.get("channel") ?? "",
+              enabled: enabled === "true",
+            });
+            redirect(res, `${actionBase}/domains?notice=alerts-set&applied=${result.applied}`);
+          } catch (error) {
+            const { domains } = await options.api.listDomains();
+            sendHtml(
+              res,
+              error instanceof ApiError && error.status === 400 ? 400 : 502,
+              renderListPage({
+                domains,
+                actionBase,
+                error: apiMessage(error, "Não foi possível definir o alerta."),
+              }),
+            );
+          }
+          return;
+        }
+
         if (method === "GET" && path === "/settings") {
           const notice = url.searchParams.get("notice");
           try {
@@ -355,32 +602,30 @@ export function createWebApp(options: WebAppOptions): WebApp {
           const form = await readFormBody(req);
           const notificationEmail = (form["notificationEmail"] ?? "").trim();
           const rawDays = form["expirationNoticeDays"] ?? "";
-          const expirationNoticeDays = Number(rawDays);
-          if (
-            !Number.isInteger(expirationNoticeDays) ||
-            expirationNoticeDays < 1 ||
-            expirationNoticeDays > 365
-          ) {
+          const parsedDays = parseNoticeDays(rawDays);
+          if (!parsedDays.ok) {
             sendHtml(
               res,
               400,
               renderSettingsPage({
                 settings: {
                   notificationEmail: notificationEmail || null,
-                  expirationNoticeDays,
+                  expirationNoticeDays: 0,
+                  expirationNoticeDaysList: [],
                 },
                 actionBase,
                 value: notificationEmail,
-                error:
-                  "A antecedência deve ser um número inteiro entre 1 e 365 dias.",
+                daysValue: rawDays,
+                error: parsedDays.message,
               }),
             );
             return;
           }
+          const expirationNoticeDays = parsedDays.value;
           try {
             await options.api.saveSettings({
               notificationEmail: notificationEmail || null,
-              expirationNoticeDays,
+              expirationNoticeDaysList: expirationNoticeDays,
             });
             redirect(res, `${actionBase}/settings?notice=saved`);
           } catch (error) {
@@ -394,7 +639,8 @@ export function createWebApp(options: WebAppOptions): WebApp {
               renderSettingsPage({
                 settings: {
                   notificationEmail: notificationEmail || null,
-                  expirationNoticeDays,
+                  expirationNoticeDays: Math.max(...expirationNoticeDays),
+                  expirationNoticeDaysList: expirationNoticeDays,
                 },
                 actionBase,
                 value: notificationEmail,
@@ -408,14 +654,22 @@ export function createWebApp(options: WebAppOptions): WebApp {
         const domainsMatch = path.match(/^\/domains\/([^/]+)$/);
         if (domainsMatch && method === "GET") {
           const id = decodeURIComponent(domainsMatch[1] ?? "");
-          const [watch, events] = await Promise.all([
+          const [watch, events, preferences] = await Promise.all([
             options.api.getDomain(id),
             options.api.getTimeline(id),
+            options.api.getDomainNotificationPreferences(id).catch(() => null),
           ]);
           sendHtml(
             res,
             200,
-            renderDomainPage({ watch, events, actionBase, registrarUrl }),
+            renderDomainPage({
+              watch,
+              events,
+              actionBase,
+              registrarUrl,
+              preferences,
+              notice: url.searchParams.get("notice"),
+            }),
           );
           return;
         }
@@ -454,6 +708,81 @@ export function createWebApp(options: WebAppOptions): WebApp {
           redirect(
             res,
             `${actionBase}/domains/${encodeURIComponent(id)}?notice=monitoring-${state.toLowerCase()}`,
+          );
+          return;
+        }
+
+        const detailsMatch = path.match(/^\/domains\/([^/]+)\/details$/);
+        if (detailsMatch && method === "POST") {
+          const id = decodeURIComponent(detailsMatch[1] ?? "");
+          const form = await readFormBody(req);
+          const tags = (form["tags"] ?? "")
+            .split(/[,;\n]/)
+            .map((t) => t.trim())
+            .filter((t) => t !== "");
+          try {
+            await options.api.updateDomainDetails(id, { tags, notes: form["notes"] ?? "" });
+          } catch (error) {
+            if (error instanceof ApiError && error.status === 400) {
+              sendHtml(
+                res,
+                400,
+                renderDomainPage({
+                  watch: await options.api.getDomain(id),
+                  events: await options.api.getTimeline(id),
+                  actionBase,
+                  registrarUrl,
+                  error: error.message,
+                }),
+              );
+              return;
+            }
+            throw error;
+          }
+          redirect(
+            res,
+            `${actionBase}/domains/${encodeURIComponent(id)}?notice=details-saved`,
+          );
+          return;
+        }
+
+        const domainPrefsMatch = path.match(
+          /^\/domains\/([^/]+)\/notification-preferences(\/reset)?$/,
+        );
+        if (domainPrefsMatch && method === "POST") {
+          const id = decodeURIComponent(domainPrefsMatch[1] ?? "");
+          const reset = domainPrefsMatch[2] != null;
+          try {
+            if (reset) {
+              await options.api.resetDomainNotificationPreferences(id);
+            } else {
+              const form = await readFormParams(req);
+              const current = await options.api.getDomainNotificationPreferences(id);
+              await options.api.saveDomainNotificationPreferences(
+                id,
+                rulesFromForm(current, form, "domain"),
+              );
+            }
+          } catch (error) {
+            if (error instanceof ApiError && error.status === 400) {
+              sendHtml(
+                res,
+                400,
+                renderDomainPage({
+                  watch: await options.api.getDomain(id),
+                  events: await options.api.getTimeline(id),
+                  actionBase,
+                  registrarUrl,
+                  error: error.message,
+                }),
+              );
+              return;
+            }
+            throw error;
+          }
+          redirect(
+            res,
+            `${actionBase}/domains/${encodeURIComponent(id)}?notice=preferences-${reset ? "reset" : "saved"}`,
           );
           return;
         }

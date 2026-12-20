@@ -163,11 +163,12 @@ test("getSettings parses the settings payload (RF-021)", async () => {
   const client = createApiClient({
     baseUrl: "http://api.test",
     fetchImpl: async () =>
-      jsonResponse({ notificationEmail: "alertas@exemplo.com.br", expirationNoticeDays: 30 }),
+      jsonResponse({ notificationEmail: "alertas@exemplo.com.br", expirationNoticeDays: 30, expirationNoticeDaysList: [30, 7] }),
   });
   const result = await client.getSettings();
   assert.equal(result.notificationEmail, "alertas@exemplo.com.br");
   assert.equal(result.expirationNoticeDays, 30);
+  assert.deepEqual(result.expirationNoticeDaysList, [30, 7]);
 });
 
 test("saveSettings PUTs the settings payload (RF-021)", async () => {
@@ -177,10 +178,145 @@ test("saveSettings PUTs the settings payload (RF-021)", async () => {
     fetchImpl: async (_url, init) => {
       assert.equal(init?.method, "PUT");
       body = JSON.parse(String(init?.body));
-      return jsonResponse({ notificationEmail: "alertas@exemplo.com.br", expirationNoticeDays: 15 });
+      return jsonResponse({ notificationEmail: "alertas@exemplo.com.br", expirationNoticeDays: 15, expirationNoticeDaysList: [15] });
     },
   });
-  const result = await client.saveSettings({ notificationEmail: "alertas@exemplo.com.br", expirationNoticeDays: 15 });
-  assert.equal(result.expirationNoticeDays, 15);
+  const result = await client.saveSettings({ notificationEmail: "alertas@exemplo.com.br", expirationNoticeDaysList: [15] });
+  assert.deepEqual(result.expirationNoticeDaysList, [15]);
+  assert.deepEqual((body as { expirationNoticeDaysList: number[] }).expirationNoticeDaysList, [15]);
   assert.equal((body as { notificationEmail: string }).notificationEmail, "alertas@exemplo.com.br");
+});
+
+test("importDomains posts the raw body with its content type", async () => {
+  const client = createApiClient({
+    baseUrl: "http://api.test",
+    fetchImpl: async (url, init) => {
+      assert.equal(String(url), "http://api.test/domains/import");
+      assert.equal(init?.method, "POST");
+      assert.equal(new Headers(init?.headers).get("content-type"), "text/csv");
+      assert.equal(init?.body, "domain\na.com.br\n");
+      return jsonResponse({ results: [{ domain: "a.com.br", status: "created", id: "1", line: 2 }] });
+    },
+  });
+  const { results } = await client.importDomains("domain\na.com.br\n", "text/csv");
+  assert.equal(results[0]?.status, "created");
+});
+
+test("exportDomains returns the raw text and maps failures to ApiError", async () => {
+  const ok = createApiClient({
+    baseUrl: "http://api.test",
+    fetchImpl: async (url) => {
+      assert.equal(String(url), "http://api.test/domains/export?format=json");
+      return new Response("[]", { status: 200 });
+    },
+  });
+  assert.equal(await ok.exportDomains("json"), "[]");
+  const bad = createApiClient({ baseUrl: "http://api.test", fetchImpl: async () => new Response("x", { status: 500 }) });
+  await assert.rejects(() => bad.exportDomains("csv"), ApiError);
+});
+
+test("updateDomainDetails PATCHes tags and notes", async () => {
+  let body: unknown;
+  const client = createApiClient({
+    baseUrl: "http://api.test",
+    fetchImpl: async (url, init) => {
+      assert.equal(String(url), "http://api.test/domains/w%201");
+      assert.equal(init?.method, "PATCH");
+      body = JSON.parse(String(init?.body));
+      return jsonResponse({ id: "w 1" });
+    },
+  });
+  await client.updateDomainDetails("w 1", { tags: ["a"], notes: null });
+  assert.deepEqual(body, { tags: ["a"], notes: null });
+});
+
+test("preferences client calls the endpoints with the right verbs and bodies", async () => {
+  const calls: { url: string; method: string; body: unknown }[] = [];
+  const matrix = { channels: ["dashboard"], preferences: [] };
+  const fetchImpl = (async (url: string, init: RequestInit = {}) => {
+    calls.push({ url, method: init.method ?? "GET", body: init.body ? JSON.parse(String(init.body)) : null });
+    return new Response(JSON.stringify(url.endsWith("/bulk") ? { applied: 1, unknown: [] } : matrix), { status: 200 });
+  }) as unknown as typeof fetch;
+  const api = createApiClient({ baseUrl: "http://api", fetchImpl });
+  const rule = { eventType: "DOMAIN_RENEWED", channel: "email", enabled: false };
+  await api.getNotificationPreferences();
+  await api.saveNotificationPreferences([rule]);
+  await api.getDomainNotificationPreferences("a b");
+  await api.saveDomainNotificationPreferences("a b", [rule]);
+  await api.resetDomainNotificationPreferences("a b");
+  await api.bulkSetNotificationPreference({ domainIds: ["x"], ...rule });
+  assert.deepEqual(
+    calls.map((c) => `${c.method} ${c.url}`),
+    [
+      "GET http://api/notification-preferences",
+      "PUT http://api/notification-preferences",
+      "GET http://api/domains/a%20b/notification-preferences",
+      "PUT http://api/domains/a%20b/notification-preferences",
+      "DELETE http://api/domains/a%20b/notification-preferences",
+      "POST http://api/notification-preferences/bulk",
+    ],
+  );
+  assert.deepEqual(calls[1]?.body, { preferences: [rule] });
+});
+
+test("getStats requests GET /stats and returns the payload", async () => {
+  let requested = "";
+  const client = createApiClient({
+    baseUrl: "http://api.test/",
+    fetchImpl: async (url) => {
+      requested = String(url);
+      return jsonResponse({ generatedAt: "2026-08-11T12:00:00.000Z", totals: { domains: 3 } });
+    },
+  });
+  const stats = await client.getStats();
+  assert.equal(requested, "http://api.test/stats");
+  assert.equal(stats.totals.domains, 3);
+});
+
+test("listDomains sends the filters as query params (tag repeatable, status group, order)", async () => {
+  let requested = "";
+  const client = createApiClient({
+    baseUrl: "http://api.test",
+    fetchImpl: async (url) => {
+      requested = String(url);
+      return jsonResponse({ domains: [] });
+    },
+  });
+  await client.listDomains({
+    q: "ab c",
+    tags: ["x", "y"],
+    status: ["RELEASE_PENDING", "RELEASE_PROCESS"],
+    priority: "HIGH",
+    sort: "expiration_at",
+    order: "desc",
+  });
+  const url = new URL(requested);
+  assert.equal(url.pathname, "/domains");
+  assert.equal(url.searchParams.get("q"), "ab c");
+  assert.deepEqual(url.searchParams.getAll("tag"), ["x", "y"]);
+  assert.equal(url.searchParams.get("status"), "RELEASE_PENDING,RELEASE_PROCESS");
+  assert.equal(url.searchParams.get("priority"), "HIGH");
+  assert.equal(url.searchParams.get("sort"), "expiration_at");
+  assert.equal(url.searchParams.get("order"), "desc");
+});
+
+test("listDomains without filters requests plain /domains", async () => {
+  let requested = "";
+  const client = createApiClient({
+    baseUrl: "http://api.test",
+    fetchImpl: async (url) => {
+      requested = String(url);
+      return jsonResponse({ domains: [] });
+    },
+  });
+  await client.listDomains();
+  assert.equal(requested, "http://api.test/domains");
+});
+
+test("listTags returns the tag names", async () => {
+  const client = createApiClient({
+    baseUrl: "http://api.test",
+    fetchImpl: async () => jsonResponse({ tags: [{ name: "x", count: 2 }, { name: "y", count: 1 }] }),
+  });
+  assert.deepEqual(await client.listTags(), ["x", "y"]);
 });

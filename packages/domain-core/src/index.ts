@@ -18,12 +18,16 @@ export * from "./release/release-scan-service.ts";
 
 export * from "./events/event-engine.ts";
 
+export * from "./calendar/ical.ts";
+
 export * from "./repositories/domain-watch-repository.ts";
 export * from "./repositories/release-process-repository.ts";
 export * from "./repositories/domain-event-repository.ts";
 export * from "./repositories/scheduled-job-repository.ts";
 export * from "./repositories/notification-repository.ts";
 export * from "./repositories/notification-settings-repository.ts";
+export * from "./tags/tag-repository.ts";
+export * from "./stats/stats-repository.ts";
 
 export {
   createDatabase,
@@ -32,5 +36,8 @@ export {
   migrate,
   type Database,
 } from "./db/connection.ts";
+export { MIGRATIONS, runMigrations, type Migration } from "./db/migrations.ts";
 export { now, toJson, fromJson } from "./db/helpers.ts";
 export { uuidv7 } from "./uuid.ts";
+export * from "./notification-preferences/preferences.ts";
+export * from "./notification-preferences/preference-repository.ts";

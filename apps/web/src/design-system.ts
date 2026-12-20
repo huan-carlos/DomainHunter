@@ -10,7 +10,7 @@
  * Every page renders through `pageShell` + `navBar` so the identity is one
  * coherent system instead of five drifted style blocks.
  */
-export type NavKey = "domains" | "notifications" | "settings";
+export type NavKey = "dashboard" | "domains" | "notifications" | "preferences" | "settings";
 export type StampTone = "green" | "red" | "amber" | "blue" | "grey";
 
 export function escapeHtml(value: string): string {
@@ -99,7 +99,7 @@ export function renderErrorPage(title: string, message: string): string {
   </header>
   <p class="muted">${escapeHtml(message)}</p>
   <div class="actions">
-    <a class="button" href="/domains">Voltar ao dashboard</a>
+    <a class="button" href="/">Voltar ao dashboard</a>
   </div>`;
   return pageShell({
     title: `${title} — DomainHunter`,
@@ -111,11 +111,17 @@ export function renderErrorPage(title: string, message: string): string {
 
 export function navBar(active: NavKey, actionBase: string): string {
   const items: { key: NavKey; label: string; href: string }[] = [
-    { key: "domains", label: "Dashboard", href: `${actionBase}/domains` },
+    { key: "dashboard", label: "Dashboard", href: `${actionBase}/` },
+    { key: "domains", label: "Domínios", href: `${actionBase}/domains` },
     {
       key: "notifications",
       label: "Notificações",
       href: `${actionBase}/notifications`,
+    },
+    {
+      key: "preferences",
+      label: "Alertas",
+      href: `${actionBase}/notifications/preferences`,
     },
     { key: "settings", label: "Configurações", href: `${actionBase}/settings` },
   ];
@@ -126,7 +132,7 @@ export function navBar(active: NavKey, actionBase: string): string {
     )
     .join("\n    ");
   return `<nav class="nav">
-    <a class="nav__brand" href="${escapeHtml(actionBase)}/domains">domainhunter<span class="cursor" aria-hidden="true">▍</span></a>
+    <a class="nav__brand" href="${escapeHtml(actionBase)}/">domainhunter<span class="cursor" aria-hidden="true">▍</span></a>
     <div class="nav__links">
       ${links}
       <button type="button" class="nav__theme" data-theme-toggle aria-pressed="false"><span data-theme-label>Modo escuro</span></button>
@@ -397,6 +403,39 @@ h1 {
 .priority--medium { color: var(--blue); }
 .priority--low { color: var(--ink-2); }
 
+/* ---------- tags ---------- */
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.preferences th[scope="row"] { text-align: left; font-weight: 400; }
+.preferences td { text-align: center; }
+.pref-inherited { font-size: 0.75rem; }
+.bulk-alert { align-items: end; margin-bottom: 0.75rem; }
+.tag-chips { display: flex; flex-wrap: wrap; gap: 0.3rem; margin-top: 0.35rem; }
+.tag-chip {
+  display: inline-block;
+  font-size: 0.625rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  padding: 0.1rem 0.45rem;
+  border: 1px solid var(--rule);
+  background: var(--paper);
+  color: var(--ink-2);
+  text-decoration: none;
+}
+.tag-chip:hover { border-color: var(--ink); color: var(--ink); }
+.details-form { display: flex; flex-direction: column; gap: 0.8rem; max-width: 560px; }
+.details-form input[type="text"], .details-form textarea {
+  font-family: var(--font-body);
+  font-size: 0.75rem;
+  color: var(--ink);
+  background: var(--paper);
+  border: 1px solid var(--rule);
+  border-radius: 0;
+  padding: 0.45rem 0.6rem;
+  width: 100%;
+  box-sizing: border-box;
+}
+.notes-text { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0 0 0.9rem; }
+
 /* ---------- notices ---------- */
 .notice { border-left: 3px solid var(--ink-3); background: var(--panel); color: var(--ink-2); padding: 0.6rem 0.9rem; margin-bottom: 1.1rem; font-size: 0.75rem; }
 .notice--ok { border-left-color: var(--green); background: #E6EFE9; color: var(--green); }
@@ -475,6 +514,11 @@ table.ledger tr.unread td:first-child { border-left: 3px solid var(--accent); pa
   margin-bottom: 1.25rem;
 }
 .filter { display: flex; flex-direction: column; gap: 0.3rem; }
+.filters fieldset.filter { border: 0; padding: 0; margin: 0; min-width: 0; }
+.filters legend.filter__label { padding: 0; margin-bottom: 0.3rem; }
+.tag-options { display: flex; flex-wrap: wrap; gap: 0.25rem 0.9rem; max-width: 420px; }
+.tag-option { display: inline-flex; align-items: center; gap: 0.35rem; font-size: 0.8125rem; }
+.tag-option input:focus-visible { outline: 2px solid var(--ink-2, currentColor); outline-offset: 2px; }
 .filter__label { font-size: 0.625rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.1em; color: var(--ink-3); }
 select, .filters input[type="search"] {
   font-family: var(--font-body);
@@ -551,6 +595,18 @@ dl.detail > :last-child { border-bottom: none; }
   border-radius: 0;
   background: transparent;
 }
+.field textarea {
+  font-family: var(--font-mono, monospace);
+  font-size: 0.8rem;
+  color: var(--ink);
+  width: 100%;
+  min-height: 10rem;
+  padding: 0.5rem;
+  border: 2px solid var(--ink);
+  border-radius: 0;
+  background: transparent;
+}
+.field textarea:focus { border-color: var(--accent); outline: none; }
 .field input::placeholder { color: var(--ink-3); }
 .field input:focus { border-bottom-color: var(--accent); }
 .field-error { color: var(--accent); font-size: 0.75rem; font-weight: 700; margin-top: 0.35rem; }
@@ -596,6 +652,40 @@ form.settings input:focus { border-bottom-color: var(--accent); }
 form.settings input::placeholder { color: var(--ink-3); }
 form.settings input:invalid { border-bottom-color: var(--accent); }
 form.settings .field-hint { font-weight: 400; text-transform: none; letter-spacing: 0; }
+
+/* ---------- stats dashboard ---------- */
+.stat-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 1rem; margin-bottom: 1.25rem; }
+.stat-card { background: var(--panel); border: 1px solid var(--rule); border-top: 3px solid var(--ink); padding: 0.9rem 1.1rem; }
+.stat-card__label { font-size: 0.625rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.1em; color: var(--ink-2); }
+.stat-card__value { font-family: var(--font-display); font-weight: 700; font-size: 1.9rem; line-height: 1.2; }
+.stat-card--green { border-top-color: var(--green); }
+.stat-card--amber { border-top-color: var(--amber); }
+.stats-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 1.25rem; }
+.stats-cols > .card { margin-bottom: 0; }
+.stats-cols + .card, .stats-cols + .stats-cols, .card + .stats-cols { margin-top: 1.25rem; }
+ul.bars { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.5rem; }
+ul.bars li { display: grid; grid-template-columns: minmax(7rem, 11rem) 1fr 3rem; align-items: center; gap: 0.6rem; font-size: 0.75rem; }
+.bars__label { color: var(--ink); overflow-wrap: anywhere; }
+.bars__label a { color: var(--ink); }
+.bars__track { background: var(--panel-deep); border: 1px solid var(--rule); height: 0.9rem; display: block; }
+.bars__fill { display: block; height: 100%; background: var(--blue); min-width: 2px; }
+.bars__value { text-align: right; font-weight: 700; color: var(--ink); }
+.chart { width: 100%; height: auto; display: block; }
+.chart text { font-family: var(--font-body); font-size: 10px; fill: var(--ink-2); }
+.chart .chart__value { fill: var(--ink); font-weight: 700; }
+.chart .chart__axis { stroke: var(--rule); stroke-width: 1; }
+.chart .chart__col { fill: var(--blue); }
+.chart .chart__line { fill: none; stroke: var(--accent); stroke-width: 2; stroke-dasharray: 5 3; }
+.chart .chart__dot { fill: var(--panel); stroke: var(--accent); stroke-width: 2; }
+.chart-legend { display: flex; flex-wrap: wrap; gap: 1rem; margin: 0.5rem 0 0; padding: 0; list-style: none; font-size: 0.6875rem; color: var(--ink-2); }
+.chart-legend__swatch { display: inline-block; width: 1.4rem; height: 0.7rem; vertical-align: middle; margin-right: 0.35rem; }
+.chart-legend__swatch--col { background: var(--blue); }
+.chart-legend__swatch--line { height: 0; border-top: 2px dashed var(--accent); }
+ul.upcoming { list-style: none; margin: 0; padding: 0; }
+ul.upcoming li { display: flex; justify-content: space-between; gap: 1rem; padding: 0.45rem 0; border-bottom: 1px dashed var(--rule); font-size: 0.75rem; }
+ul.upcoming li:last-child { border-bottom: none; }
+ul.upcoming a { color: var(--ink); font-weight: 700; }
+ul.upcoming .upcoming__when { color: var(--ink-2); text-align: right; }
 
 /* ---------- motion ---------- */
 @keyframes blink { 50% { opacity: 0; } }

@@ -122,9 +122,10 @@ export class SqliteScheduledJobRepository implements ScheduledJobRepository {
         .prepare(
           `SELECT * FROM scheduled_jobs
            WHERE status = 'PENDING' AND run_at <= ?
+             AND (next_retry_at IS NULL OR next_retry_at <= ?)
            ORDER BY run_at ASC LIMIT 1`
         )
-        .get(before) as Record<string, unknown> | undefined;
+        .get(before, before) as Record<string, unknown> | undefined;
       if (!row) {
         this.db.exec("COMMIT");
         return null;

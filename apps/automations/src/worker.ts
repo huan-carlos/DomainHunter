@@ -4,11 +4,14 @@ import {
   migrate,
   SqliteDomainEventRepository,
   SqliteDomainWatchRepository,
+  SqliteNotificationPreferenceRepository,
   SqliteNotificationRepository,
+  SqliteNotificationSettingsRepository,
   SqliteScheduledJobRepository,
 } from "@domainhunter/domain-core";
 import type {
   Database,
+  InitialCheckProviders,
   ScheduledJob,
   ScheduledJobKind,
   ScheduledJobRepository,
@@ -22,15 +25,25 @@ import {
   createNotificationService,
   smtpConfigFromEnv,
   SmtpEmailProvider,
+  webhookProvidersFromEnv,
   type NotificationService,
 } from "@domainhunter/notifications";
 import { runReleaseScan } from "./release-scan.ts";
+import {
+  createInitialCheckLimiter,
+  minIntervalFromEnv,
+  type InitialCheckLimiter,
+} from "./initial-check-limiter.ts";
 
 export interface WorkerOptions {
   databasePath: string;
   pollIntervalMs: number;
   workerId: string;
   clock?: () => string;
+  /** Minimum spacing between INITIAL checks (default `INITIAL_CHECK_MIN_INTERVAL_MS` or 500 ms). */
+  initialCheckMinIntervalMs?: number;
+  /** Max jobs drained in one tick (default 50). */
+  maxJobsPerTick?: number;
 }
 
 export interface Worker {
@@ -56,7 +69,8 @@ export interface WorkerDeps {
 
 /**
  * Build the default notification service: SMTP provider from env (RNF-009);
- * falls back to dashboard-only when SMTP is not configured.
+ * webhook channels from env (only those fully configured); falls back to
+ * dashboard-only when nothing is configured.
  */
 function defaultNotificationService(db: Database, clock: () => string): NotificationService {
   const config = smtpConfigFromEnv(process.env);
@@ -67,6 +81,8 @@ function defaultNotificationService(db: Database, clock: () => string): Notifica
     events: new SqliteDomainEventRepository(db),
     watches: new SqliteDomainWatchRepository(db),
     email,
+    preferences: new SqliteNotificationPreferenceRepository(db),
+    webhooks: webhookProvidersFromEnv(process.env),
     ...(emailTo != null && emailTo.length > 0 ? { emailTo } : {}),
     clock,
   });
@@ -96,27 +112,44 @@ function releaseScanHandler(db: Database, notifications?: NotificationService): 
  * POST /domains path. Events produced by the check feed the notification
  * service (LEX-27).
  */
-function initialCheckHandler(db: Database, notifications?: NotificationService): JobHandler {
+export function initialCheckHandler(
+  db: Database,
+  notifications?: NotificationService,
+  providers?: InitialCheckProviders,
+  limiter?: InitialCheckLimiter,
+): JobHandler {
   const whois = createWhoisClientV1();
   const rdap = createRdapClientV1();
   const isavail = createIsavailClientV1();
   return async (job) => {
     const watches = new SqliteDomainWatchRepository(db);
     const events = new SqliteDomainEventRepository(db);
-    const check = createInitialCheckService({ watches, events });
+    const settings = new SqliteNotificationSettingsRepository(db);
+    const check = createInitialCheckService({ watches, events, settings });
+    // Batch/import enqueue many INITIAL jobs: space the provider queries and
+    // back off on RATE_LIMIT (the failed job is retried later by the queue).
+    if (limiter) await limiter.wait();
+    const wrap = limiter ? limiter.wrap.bind(limiter) : <A extends unknown[], R>(fn: (...args: A) => Promise<R>) => fn;
     const outcome = await check.run({
       watchId: job.domainWatchId,
-      providers: {
-        whois: (domain) => whois.query(domain),
-        rdap: (domain) => rdap.query(domain),
-        isavail: (domain) => isavail.check(domain),
+      providers: providers ?? {
+        whois: wrap((domain: string) => whois.query(domain)),
+        rdap: wrap((domain: string) => rdap.query(domain)),
+        isavail: wrap((domain: string) => isavail.check(domain)),
       },
     });
     if (!outcome.watch) {
       throw new Error(`initial check: watch ${job.domainWatchId} not found`);
     }
-    if (notifications && outcome.events.length > 0) {
-      notifications.processEvents(outcome.watch, outcome.events);
+    if (notifications) {
+      // The server already ran a first pass at registration and emitted its
+      // events without a NotificationService, so notify those too. Dedup keys
+      // make this idempotent; the user's own audit event is not an alert.
+      const fromServer = events
+        .findByDomainWatchId(job.domainWatchId, 1000)
+        .filter((event) => event.source !== "user" && event.createdAt >= job.createdAt);
+      const all = new Map([...fromServer, ...outcome.events].map((event) => [event.id, event]));
+      if (all.size > 0) notifications.processEvents(outcome.watch, [...all.values()]);
     }
   };
 }
@@ -136,7 +169,14 @@ export function createWorker(options: WorkerOptions, deps: WorkerDeps = {}): Wor
   const notifications = deps.notifications ?? defaultNotificationService(db, clock);
   const dispatchEmailLimit = deps.dispatchEmailLimit ?? 50;
   const handlers: Partial<Record<ScheduledJobKind, JobHandler>> = {
-    INITIAL: initialCheckHandler(db, notifications),
+    INITIAL: initialCheckHandler(
+      db,
+      notifications,
+      undefined,
+      createInitialCheckLimiter({
+        minIntervalMs: options.initialCheckMinIntervalMs ?? minIntervalFromEnv(process.env),
+      }),
+    ),
     RELEASE_SCAN: releaseScanHandler(db, notifications),
     ...deps.handlers,
   };
@@ -146,10 +186,18 @@ export function createWorker(options: WorkerOptions, deps: WorkerDeps = {}): Wor
   /** In-flight ticks, awaited by `stop` so graceful shutdown drains work. */
   const inFlightTicks = new Set<Promise<void>>();
 
+  /** Reentrancy guard: an interval firing mid-tick is skipped, never stacked. */
+  let tickRunning = false;
+
   function runTick(): void {
+    if (tickRunning) return;
+    tickRunning = true;
     const promise = tick();
     inFlightTicks.add(promise);
-    void promise.finally(() => inFlightTicks.delete(promise));
+    void promise.finally(() => {
+      tickRunning = false;
+      inFlightTicks.delete(promise);
+    });
   }
 
   async function dispatch(job: ScheduledJob, now: string): Promise<void> {
@@ -180,12 +228,22 @@ export function createWorker(options: WorkerOptions, deps: WorkerDeps = {}): Wor
   async function tick(): Promise<void> {
     if (!running) return;
     const now = clock();
-    const job = jobs.claimNext(now, options.workerId);
-    if (job) await dispatch(job, now);
+    // Drain the due jobs (bounded): a batch import queues many INITIAL jobs
+    // and one job per poll interval would take minutes. The INITIAL handler
+    // spaces its own provider queries.
+    const maxJobs = options.maxJobsPerTick ?? 50;
+    for (let handled = 0; handled < maxJobs && running; handled++) {
+      const job = jobs.claimNext(now, options.workerId);
+      if (!job) break;
+      await dispatch(job, now);
+    }
     // Email delivery is a dedicated queue independent of the monitoring
     // job queue (LEX-27, plan §9): a delivery failure never blocks
     // monitoring and vice-versa.
     await notifications.dispatchPendingEmail(dispatchEmailLimit);
+    // Webhook channels (ntfy, Discord, Telegram, Apprise) have their own
+    // per-channel retry; a failing channel never affects the others.
+    await notifications.dispatchPendingWebhooks(dispatchEmailLimit);
   }
 
   return {

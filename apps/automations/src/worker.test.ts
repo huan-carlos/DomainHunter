@@ -126,6 +126,55 @@ describe("createWorker notification hook (LEX-27)", () => {
   });
 });
 
+describe("webhook dispatch in the worker tick", () => {
+  it("delivers pending webhook notifications on tick", async () => {
+    const db = createInMemoryDatabase();
+    migrate(db);
+    const watches = new SqliteDomainWatchRepository(db);
+    const events = new SqliteDomainEventRepository(db);
+    const watch = watches.create({
+      domain: "webhook.com.br",
+      userId: null,
+      status: "AVAILABLE",
+      priority: "CRITICAL",
+      nextCheckAt: "2026-08-11T12:00:00.000Z",
+    });
+    const event = events.create({
+      domainWatchId: watch.id,
+      type: "DOMAIN_AVAILABLE",
+      source: "isavail",
+      sourceVersion: "isavail@v1",
+      occurredAt: "2026-08-11T12:00:00.000Z",
+      previousValue: "REGISTERED",
+      newValue: "AVAILABLE",
+      evidenceJson: "{}",
+      priority: "CRITICAL",
+    });
+    const sent: string[] = [];
+    const notifications = createNotificationService({
+      notifications: new SqliteNotificationRepository(db),
+      events,
+      watches,
+      webhooks: [{ channel: "ntfy", send: async (m) => void sent.push(m.title) }],
+      clock: () => "2026-08-11T12:00:00.000Z",
+    });
+    notifications.processEvent(watch, event);
+    const worker = createWorker(
+      { databasePath: ":memory:", pollIntervalMs: 1_000_000, workerId: "worker-webhook" },
+      {
+        jobs: new SqliteScheduledJobRepository(db),
+        notifications,
+        clock: () => "2026-08-11T12:00:00.000Z",
+      },
+    );
+    worker.start();
+    await worker.stop();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(sent.length, 1);
+    assert.match(sent[0] ?? "", /webhook\.com\.br/);
+  });
+});
+
 describe("createWorker", () => {
   it("claims a due pending job and marks it succeeded on tick", async () => {
     const db = createInMemoryDatabase();
@@ -466,5 +515,145 @@ describe("createWorker", () => {
     await worker.stop();
 
     assert.equal(jobs.findById(job.id)?.status, "PENDING");
+  });
+});
+
+describe("worker tick reentrancy", () => {
+  it("never runs two ticks at once when dispatch outlasts the poll interval", async () => {
+    const db = createInMemoryDatabase();
+    migrate(db);
+    let active = 0;
+    let maxActive = 0;
+    let started = 0;
+    const slow = async () => {
+      started += 1;
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      active -= 1;
+      return { attempted: 0, sent: 0, failed: 0, errors: [] };
+    };
+    const worker = createWorker(
+      { databasePath: ":memory:", pollIntervalMs: 5, workerId: "worker-reentrancy" },
+      {
+        jobs: new SqliteScheduledJobRepository(db),
+        notifications: {
+          processEvent: () => [],
+          processEvents: () => [],
+          dispatchPendingEmail: async () => ({ attempted: 0, sent: 0, failed: 0, errors: [] }),
+          dispatchPendingWebhooks: slow,
+        },
+      },
+    );
+    worker.start();
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    await worker.stop();
+    assert.equal(maxActive, 1);
+    assert.ok(started >= 2, "ticks resume after the slow one finishes");
+  });
+});
+
+describe("INITIAL handler notifies events emitted by the server (B1)", () => {
+  it("creates exactly one notification for the approaching notice emitted during registration", async () => {
+    const { createInitialCheckService, SqliteNotificationSettingsRepository } = await import("@domainhunter/domain-core");
+    const { initialCheckHandler } = await import("./worker.ts");
+    const db = createInMemoryDatabase();
+    migrate(db);
+    const watches = new SqliteDomainWatchRepository(db);
+    const events = new SqliteDomainEventRepository(db);
+    const jobs = new SqliteScheduledJobRepository(db);
+    const watch = watches.create({
+      domain: "novo.com.br",
+      userId: null,
+      status: "UNKNOWN",
+      priority: "LOW",
+      nextCheckAt: new Date().toISOString(),
+    });
+    const job = jobs.create({ domainWatchId: watch.id, kind: "INITIAL", runAt: new Date().toISOString() });
+
+    const nowMs = Date.now();
+    const expiresAt = new Date(nowMs + 25 * 86_400_000).toISOString();
+    const whois = async () =>
+      ({
+        sourceVersion: "whois-client@v1",
+        domain: "novo.com.br",
+        exists: true,
+        owner: "Fulano",
+        ownerId: null,
+        createdAt: null,
+        changedAt: null,
+        expiresAt,
+        status: [],
+        nameServers: [],
+        raw: "",
+        queriedAt: new Date(nowMs).toISOString(),
+      }) as never;
+    const providers = { whois };
+
+    // The server's synchronous pass: it emits events but has no NotificationService.
+    await createInitialCheckService({
+      watches,
+      events,
+      settings: new SqliteNotificationSettingsRepository(db),
+    }).run({ watchId: watch.id, providers });
+    assert.ok(events.findByDomainWatchId(watch.id).some((e) => e.type === "DOMAIN_APPROACHING_EXPIRATION"));
+
+    const notifications = createNotificationService({
+      notifications: new SqliteNotificationRepository(db),
+      events,
+      watches,
+    });
+    const handler = initialCheckHandler(db, notifications, providers);
+    await handler(job, new Date().toISOString());
+    await handler(job, new Date().toISOString());
+
+    const created = new SqliteNotificationRepository(db).findByDomainWatchId(watch.id);
+    assert.equal(created.length, 1);
+    assert.equal(created[0]?.channel, "dashboard");
+  });
+});
+
+describe("worker draining and INITIAL spacing (B3)", () => {
+  it("drains every due job in a single tick", async () => {
+    const db = createInMemoryDatabase();
+    migrate(db);
+    const watches = new SqliteDomainWatchRepository(db);
+    const jobs = new SqliteScheduledJobRepository(db);
+    const handled: string[] = [];
+    for (let i = 0; i < 5; i++) {
+      const watch = watches.create({ domain: `fila${i}.com.br`, userId: null, status: "UNKNOWN", priority: "LOW", nextCheckAt: "2026-08-11T10:00:00.000Z" });
+      jobs.create({ domainWatchId: watch.id, kind: "INITIAL", runAt: "2026-08-11T10:00:00.000Z" });
+    }
+    const worker = createWorker(
+      { databasePath: ":memory:", pollIntervalMs: 1_000_000, workerId: "w" },
+      {
+        jobs,
+        clock: () => "2026-08-11T12:00:00.000Z",
+        handlers: { INITIAL: async (job) => void handled.push(job.id) },
+      },
+    );
+    worker.start();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    await worker.stop();
+    assert.equal(handled.length, 5);
+  });
+
+  it("INITIAL handler waits on the limiter before each check and wraps the providers", async () => {
+    const { initialCheckHandler } = await import("./worker.ts");
+    const db = createInMemoryDatabase();
+    migrate(db);
+    const watches = new SqliteDomainWatchRepository(db);
+    const jobs = new SqliteScheduledJobRepository(db);
+    const watch = watches.create({ domain: "espaco.com.br", userId: null, status: "UNKNOWN", priority: "LOW", nextCheckAt: "2026-08-11T10:00:00.000Z" });
+    const job = jobs.create({ domainWatchId: watch.id, kind: "INITIAL", runAt: "2026-08-11T10:00:00.000Z" });
+    let waits = 0;
+    let wraps = 0;
+    const limiter = {
+      async wait() { waits += 1; },
+      wrap<A extends unknown[], R>(fn: (...args: A) => Promise<R>) { wraps += 1; return fn; },
+    };
+    await initialCheckHandler(db, undefined, { whois: async () => { throw new Error("offline"); } }, limiter)(job, "2026-08-11T12:00:00.000Z");
+    assert.equal(waits, 1);
+    assert.equal(wraps, 0, "custom providers are used as given");
   });
 });

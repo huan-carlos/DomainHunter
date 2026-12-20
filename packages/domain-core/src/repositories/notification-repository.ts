@@ -5,7 +5,7 @@ import type { Notification, NotificationChannel, NotificationStatus } from "../e
 
 export type NotificationCreate = Omit<
   Notification,
-  "id" | "createdAt" | "status" | "attempts" | "maxAttempts" | "lastError" | "sentAt" | "readAt"
+  "id" | "createdAt" | "status" | "attempts" | "maxAttempts" | "lastError" | "sentAt" | "readAt" | "nextAttemptAt" | "lockedAt"
 > & {
   status?: NotificationStatus;
   attempts?: number;
@@ -13,6 +13,8 @@ export type NotificationCreate = Omit<
   lastError?: string | null;
   sentAt?: string | null;
   readAt?: string | null;
+  nextAttemptAt?: string | null;
+  lockedAt?: string | null;
 };
 
 export interface NotificationRepository {
@@ -23,7 +25,19 @@ export interface NotificationRepository {
   /** Dashboard notifications for a channel, newest first (RF-020). */
   findByChannel(channel: NotificationChannel, limit?: number): Notification[];
   /** Pending notifications that are still retryable for a channel (limited retry). */
-  findPending(channel: NotificationChannel, limit?: number): Notification[];
+  findPending(channel: NotificationChannel, limit?: number, nowIso?: string): Notification[];
+  /**
+   * Atomically reserve due PENDING rows (status SENDING, locked_at = now,
+   * attempts + 1) so concurrent dispatchers never send the same row twice.
+   * Returns the reserved rows with the incremented attempts.
+   */
+  claimPending(channel: NotificationChannel, nowIso: string, limit?: number): Notification[];
+  /**
+   * Release rows stuck in SENDING since before `lockedBeforeIso` (crashed
+   * dispatcher): back to PENDING, or FAILED when attempts are exhausted.
+   * Returns how many rows were recovered.
+   */
+  recoverStale(channel: NotificationChannel, lockedBeforeIso: string): number;
   update(id: string, patch: Partial<Notification>): Notification | null;
   /** Mark a notification as read (RF-020). */
   markRead(id: string, readAt: string): boolean;
@@ -45,6 +59,8 @@ function fromRow(row: Record<string, unknown>): Notification {
     sentAt: row.sent_at == null ? null : String(row.sent_at),
     readAt: row.read_at == null ? null : String(row.read_at),
     createdAt: String(row.created_at),
+    nextAttemptAt: row.next_attempt_at == null ? null : String(row.next_attempt_at),
+    lockedAt: row.locked_at == null ? null : String(row.locked_at),
   };
 }
 
@@ -70,13 +86,16 @@ export class SqliteNotificationRepository implements NotificationRepository {
       sentAt: input.sentAt ?? null,
       readAt: input.readAt ?? null,
       createdAt: now(),
+      nextAttemptAt: input.nextAttemptAt ?? null,
+      lockedAt: input.lockedAt ?? null,
     };
     this.db
       .prepare(
         `INSERT INTO notifications
            (id, domain_watch_id, domain_event_id, channel, priority, dedup_key, status,
-            attempts, max_attempts, last_error, sent_at, read_at, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            attempts, max_attempts, last_error, sent_at, read_at, created_at,
+            next_attempt_at, locked_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         notification.id,
@@ -91,7 +110,9 @@ export class SqliteNotificationRepository implements NotificationRepository {
         notification.lastError,
         notification.sentAt,
         notification.readAt,
-        notification.createdAt
+        notification.createdAt,
+        notification.nextAttemptAt,
+        notification.lockedAt
       );
     return notification;
   }
@@ -128,15 +149,46 @@ export class SqliteNotificationRepository implements NotificationRepository {
     return rows.map(fromRow);
   }
 
-  findPending(channel: NotificationChannel, limit = 100): Notification[] {
+  findPending(channel: NotificationChannel, limit = 100, nowIso: string = now()): Notification[] {
     const rows = this.db
       .prepare(
         `SELECT * FROM notifications
          WHERE channel = ? AND status = 'PENDING' AND attempts < max_attempts
-         ORDER BY created_at ASC LIMIT ?`
+           AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
+         ORDER BY created_at ASC, rowid ASC LIMIT ?`
       )
-      .all(channel, limit) as Record<string, unknown>[];
+      .all(channel, nowIso, limit) as Record<string, unknown>[];
     return rows.map(fromRow);
+  }
+
+  claimPending(channel: NotificationChannel, nowIso: string, limit = 100): Notification[] {
+    const rows = this.db
+      .prepare(
+        `UPDATE notifications
+         SET status = 'SENDING', locked_at = ?, attempts = attempts + 1
+         WHERE id IN (
+           SELECT id FROM notifications
+           WHERE channel = ? AND status = 'PENDING' AND attempts < max_attempts
+             AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
+           ORDER BY created_at ASC, rowid ASC LIMIT ?
+         )
+         RETURNING *`
+      )
+      .all(nowIso, channel, nowIso, limit) as Record<string, unknown>[];
+    return rows.map(fromRow).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  }
+
+  recoverStale(channel: NotificationChannel, lockedBeforeIso: string): number {
+    const result = this.db
+      .prepare(
+        `UPDATE notifications
+         SET status = CASE WHEN attempts >= max_attempts THEN 'FAILED' ELSE 'PENDING' END,
+             locked_at = NULL,
+             last_error = 'envio interrompido (reserva expirada)'
+         WHERE channel = ? AND status = 'SENDING' AND locked_at IS NOT NULL AND locked_at < ?`
+      )
+      .run(channel, lockedBeforeIso);
+    return Number(result.changes);
   }
 
   update(id: string, patch: Partial<Notification>): Notification | null {
@@ -147,7 +199,8 @@ export class SqliteNotificationRepository implements NotificationRepository {
       .prepare(
         `UPDATE notifications SET
            domain_watch_id = ?, domain_event_id = ?, channel = ?, priority = ?, dedup_key = ?,
-           status = ?, attempts = ?, max_attempts = ?, last_error = ?, sent_at = ?, read_at = ?
+           status = ?, attempts = ?, max_attempts = ?, last_error = ?, sent_at = ?, read_at = ?,
+           next_attempt_at = ?, locked_at = ?
          WHERE id = ?`
       )
       .run(
@@ -162,6 +215,8 @@ export class SqliteNotificationRepository implements NotificationRepository {
         updated.lastError,
         updated.sentAt,
         updated.readAt,
+        updated.nextAttemptAt,
+        updated.lockedAt,
         id
       );
     return updated;

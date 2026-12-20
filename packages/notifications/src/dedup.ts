@@ -18,6 +18,14 @@ export interface DedupKeyInput {
   occurredAt: string;
   /** Bucket width in ms (defaults to one hour). */
   bucketMs?: number;
+  /**
+   * Expiration notice lead time in days. When set, the key identifies the
+   * (watch, lead time, expiration cycle) instead of a time bucket, so each
+   * lead time fires at most once per expiration cycle.
+   */
+  noticeDays?: number;
+  /** Expiration instant that identifies the cycle (used with `noticeDays`). */
+  expirationAt?: string;
 }
 
 /** Floor a timestamp to the start of its time bucket (ISO-8601 UTC). */
@@ -29,6 +37,13 @@ export function timeBucket(occurredAt: string, bucketMs: number = DEFAULT_DEDUP_
 
 /** sha256 hex digest of the dedup material (RNF-003). */
 export function computeDedupKey(input: DedupKeyInput): string {
+  if (input.noticeDays !== undefined) {
+    return createHash("sha256")
+      .update(
+        `${input.domainWatchId}\n${input.eventType}\nnotice:${input.noticeDays}\n${input.expirationAt ?? ""}`,
+      )
+      .digest("hex");
+  }
   const bucket = timeBucket(input.occurredAt, input.bucketMs ?? DEFAULT_DEDUP_BUCKET_MS);
   return createHash("sha256")
     .update(`${input.domainWatchId}\n${input.eventType}\n${bucket}`)

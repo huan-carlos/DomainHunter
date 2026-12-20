@@ -25,7 +25,9 @@ export type DomainWatchCreate = Omit<
   | "lastSuccessfulCheckAt"
   | "availableSince"
   | "clientVersions"
+  | "notes"
 > & {
+  notes?: string | null;
   monitoringState?: MonitoringState;
   phase?: MonitoringPhase;
   checkFailureCount?: number;
@@ -49,6 +51,15 @@ export interface DomainWatchRepository {
   create(input: DomainWatchCreate): DomainWatch;
   findById(id: string): DomainWatch | null;
   findByDomain(domain: string): DomainWatch | null;
+  /** Like `findByDomain`, but also returns a logically removed watch. */
+  findByDomainIncludingDeleted(domain: string): DomainWatch | null;
+  /**
+   * Re-register a logically removed domain: clears `deleted_at` and resets
+   * monitoring (state, phase, last-check data) as in a fresh registration,
+   * keeping the row id so the event history stays attached. Null when no
+   * removed row exists for the id.
+   */
+  restore(id: string, input: DomainWatchCreate): DomainWatch | null;
   findAll(): DomainWatch[];
   findActiveDue(nextCheckAt: string): DomainWatch[];
   update(id: string, patch: Partial<DomainWatch>): DomainWatch | null;
@@ -63,6 +74,7 @@ function fromRow(row: Record<string, unknown>): DomainWatch {
     status: String(row.status) as DomainWatchStatus,
     rawLastStatus: row.raw_last_status == null ? null : String(row.raw_last_status),
     priority: String(row.priority) as WatchPriority,
+    priorityManual: Number(row.priority_manual ?? 0) === 1,
     monitoringState: String(row.monitoring_state) as MonitoringState,
     createdAt: String(row.created_at),
     lastCheckAt: row.last_check_at == null ? null : String(row.last_check_at),
@@ -82,6 +94,7 @@ function fromRow(row: Record<string, unknown>): DomainWatch {
     phase: String(row.phase) as MonitoringPhase,
     clientVersions: fromJson<Record<string, string>>(row.client_versions == null ? null : String(row.client_versions)),
     deletedAt: row.deleted_at == null ? null : String(row.deleted_at),
+    notes: row.notes == null ? null : String(row.notes),
   };
 }
 
@@ -102,6 +115,7 @@ export class SqliteDomainWatchRepository implements DomainWatchRepository {
       status: input.status,
       rawLastStatus: input.rawLastStatus ?? null,
       priority: input.priority,
+      priorityManual: input.priorityManual ?? false,
       monitoringState: input.monitoringState ?? "ACTIVE",
       createdAt: ts,
       lastCheckAt: input.lastCheckAt ?? null,
@@ -121,6 +135,7 @@ export class SqliteDomainWatchRepository implements DomainWatchRepository {
       phase: input.phase ?? "A",
       clientVersions: input.clientVersions ?? null,
       deletedAt: null,
+      notes: input.notes ?? null,
     };
     this.db
       .prepare(
@@ -129,8 +144,8 @@ export class SqliteDomainWatchRepository implements DomainWatchRepository {
             last_check_at, next_check_at, expiration_at, last_known_owner, last_known_owner_id,
             release_process_id, release_start_at, release_end_at, last_whois_check_at, last_rdap_check_at,
             last_isavail_check_at, last_successful_check_at, available_since, check_failure_count,
-            phase, client_versions, deleted_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            phase, client_versions, deleted_at, notes, priority_manual)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         watch.id,
@@ -157,7 +172,9 @@ export class SqliteDomainWatchRepository implements DomainWatchRepository {
         watch.checkFailureCount,
         watch.phase,
         watch.clientVersions == null ? null : toJson(watch.clientVersions),
-        watch.deletedAt
+        watch.deletedAt,
+        watch.notes,
+        watch.priorityManual ? 1 : 0
       );
     return watch;
   }
@@ -174,6 +191,42 @@ export class SqliteDomainWatchRepository implements DomainWatchRepository {
       .prepare("SELECT * FROM domain_watches WHERE domain = ? AND deleted_at IS NULL")
       .get(domain) as Record<string, unknown> | undefined;
     return row ? fromRow(row) : null;
+  }
+
+  findByDomainIncludingDeleted(domain: string): DomainWatch | null {
+    const row = this.db
+      .prepare("SELECT * FROM domain_watches WHERE domain = ?")
+      .get(domain) as Record<string, unknown> | undefined;
+    return row ? fromRow(row) : null;
+  }
+
+  restore(id: string, input: DomainWatchCreate): DomainWatch | null {
+    const result = this.db
+      .prepare(
+        `UPDATE domain_watches SET
+           user_id = ?, status = ?, raw_last_status = ?, priority = ?, priority_manual = ?,
+           monitoring_state = ?, created_at = ?, last_check_at = NULL, next_check_at = ?,
+           expiration_at = NULL, last_known_owner = NULL, last_known_owner_id = NULL,
+           release_process_id = NULL, release_start_at = NULL, release_end_at = NULL,
+           last_whois_check_at = NULL, last_rdap_check_at = NULL, last_isavail_check_at = NULL,
+           last_successful_check_at = NULL, available_since = NULL, check_failure_count = 0,
+           phase = ?, client_versions = NULL, deleted_at = NULL, notes = ?
+         WHERE id = ? AND deleted_at IS NOT NULL`
+      )
+      .run(
+        input.userId,
+        input.status,
+        input.rawLastStatus ?? null,
+        input.priority,
+        input.priorityManual ? 1 : 0,
+        input.monitoringState ?? "ACTIVE",
+        now(),
+        input.nextCheckAt,
+        input.phase ?? "A",
+        input.notes ?? null,
+        id
+      );
+    return result.changes > 0 ? this.findById(id) : null;
   }
 
   findAll(): DomainWatch[] {
@@ -205,7 +258,7 @@ export class SqliteDomainWatchRepository implements DomainWatchRepository {
            last_check_at = ?, next_check_at = ?, expiration_at = ?, last_known_owner = ?, last_known_owner_id = ?,
            release_process_id = ?, release_start_at = ?, release_end_at = ?, last_whois_check_at = ?,
            last_rdap_check_at = ?, last_isavail_check_at = ?, last_successful_check_at = ?, available_since = ?,
-           check_failure_count = ?, phase = ?, client_versions = ?, deleted_at = ?
+           check_failure_count = ?, phase = ?, client_versions = ?, deleted_at = ?, notes = ?, priority_manual = ?
          WHERE id = ?`
       )
       .run(
@@ -232,6 +285,8 @@ export class SqliteDomainWatchRepository implements DomainWatchRepository {
         updated.phase,
         updated.clientVersions == null ? null : toJson(updated.clientVersions),
         updated.deletedAt,
+        updated.notes,
+        updated.priorityManual ? 1 : 0,
         id
       );
     return updated;

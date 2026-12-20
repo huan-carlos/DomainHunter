@@ -26,6 +26,8 @@ export interface DomainWatch {
   status: DomainWatchStatus;
   rawLastStatus: string | null;
   priority: WatchPriority;
+  /** True when the user chose the priority; automatic recalculation then keeps it. */
+  priorityManual?: boolean;
   monitoringState: MonitoringState;
   createdAt: string;
   lastCheckAt: string | null;
@@ -46,4 +48,6 @@ export interface DomainWatch {
   /** Parser versions used in the last query (RNF-016). */
   clientVersions: Record<string, string> | null;
   deletedAt: string | null;
+  /** Free-form user notes (max 2000 chars). */
+  notes: string | null;
 }

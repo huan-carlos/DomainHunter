@@ -15,7 +15,9 @@ import {
   type MonitoringPhase,
   type WatchPriority,
 } from "@domainhunter/domain-core";
-import type { DomainEventDto, DomainWatchDto } from "./api.ts";
+import type { DomainEventDto, DomainWatchDto, PreferenceMatrixDto } from "./api.ts";
+import { renderDomainPreferencesCard } from "./preferences-page.ts";
+import { EVENT_TYPE_LABELS } from "./labels.ts";
 import {
   escapeHtml,
   formatDateTime,
@@ -36,6 +38,8 @@ export interface DomainPageProps {
   registrarUrl: string;
   /** Optional success/notice message rendered on top (e.g. "check queued"). */
   notice?: string | null;
+  /** Alert preferences of this domain (matrix with inheritance); omitted when unavailable. */
+  preferences?: PreferenceMatrixDto | null;
   /** Optional error message rendered on top. */
   error?: string | null;
 }
@@ -68,31 +72,6 @@ export const SOURCE_LABELS: Record<string, string> = {
   release_collector: "Coletor de liberação",
   system: "Sistema",
   user: "Usuário",
-};
-
-const EVENT_TYPE_LABELS: Record<string, string> = {
-  DOMAIN_CREATED_MONITOR: "Monitoramento iniciado",
-  DOMAIN_STATUS_CHANGED: "Estado alterado",
-  DOMAIN_RENEWED: "Renovação detectada",
-  DOMAIN_EXPIRATION_CHANGED: "Expiração alterada",
-  DOMAIN_APPROACHING_EXPIRATION: "Expiração próxima",
-  DOMAIN_POST_EXPIRATION: "Entrou em pós-expiração",
-  DOMAIN_RELEASE_DETECTED: "Liberação detectada",
-  DOMAIN_ENTERED_RELEASE: "Em processo de liberação",
-  CANDIDATURE_WINDOW_OPEN: "Janela de candidatura aberta",
-  CANDIDATURE_WINDOW_CLOSED: "Janela de candidatura fechada",
-  COMPETITIVE_PROCESS_DETECTED: "Processo competitivo detectado",
-  RELEASE_RESULT_PUBLISHED: "Resultado da liberação publicado",
-  DOMAIN_AVAILABLE: "Disponível para registro",
-  DOMAIN_UNAVAILABLE: "Indisponível",
-  CHECK_SUCCEEDED: "Consulta bem-sucedida",
-  CHECK_FAILED: "Falha de consulta",
-  NOTIFICATION_SENT: "Notificação enviada",
-  EXPIRATION_APPROACHING: "Expiração próxima",
-  RELEASE_DETECTED: "Liberação detectada",
-  RELEASE_CANDIDATURE_OPEN: "Candidatura aberta",
-  RELEASE_COMPETITIVE: "Liberação competitiva",
-  RELEASE_CLOSED: "Liberação encerrada",
 };
 
 const MONITORING_LABELS: Record<string, string> = {
@@ -179,6 +158,40 @@ function monitoringActions(watch: DomainWatchDto, actionBase: string): string {
     </form>`;
 }
 
+/** Tags and notes: read view plus an edit form (all user text escaped). */
+function detailsCard(watch: DomainWatchDto, actionBase: string): string {
+  const id = encodeURIComponent(watch.id);
+  const chips =
+    watch.tags.length > 0
+      ? `<div class="tag-chips" data-testid="domain-tags">${watch.tags
+          .map(
+            (tag) =>
+              `<a class="tag-chip" href="${escapeHtml(actionBase)}/domains?tag=${encodeURIComponent(tag)}">${escapeHtml(tag)}</a>`,
+          )
+          .join(" ")}</div>`
+      : `<p class="muted">Sem tags.</p>`;
+  const notes =
+    watch.notes != null && watch.notes !== ""
+      ? `<p class="notes-text" data-testid="domain-notes">${escapeHtml(watch.notes)}</p>`
+      : `<p class="muted">Sem notas.</p>`;
+  return `<section class="card">
+    <h2>Tags e notas</h2>
+    ${chips}
+    ${notes}
+    <form method="post" action="${escapeHtml(actionBase)}/domains/${id}/details" class="details-form" data-testid="details-form">
+      <label class="filter">
+        <span class="filter__label">Tags (separadas por vírgula, até 10)</span>
+        <input type="text" name="tags" value="${escapeHtml(watch.tags.join(", "))}" maxlength="400" />
+      </label>
+      <label class="filter">
+        <span class="filter__label">Notas (até 2000 caracteres)</span>
+        <textarea name="notes" rows="4" maxlength="2000">${escapeHtml(watch.notes ?? "")}</textarea>
+      </label>
+      <div><button type="submit" class="button">Salvar tags e notas</button></div>
+    </form>
+  </section>`;
+}
+
 /**
  * Render the full domain detail page.
  */
@@ -195,7 +208,13 @@ export function renderDomainPage(props: DomainPageProps): string {
         ? "Monitoramento retomado."
         : notice === "monitoring-paused"
           ? "Monitoramento pausado."
-          : notice;
+          : notice === "details-saved"
+            ? "Tags e notas salvas."
+            : notice === "preferences-saved"
+              ? "Alertas do domínio salvos."
+              : notice === "preferences-reset"
+                ? "Alertas restaurados para o padrão."
+                : notice;
 
   const monitoringRows = [
     dataRow(
@@ -289,10 +308,15 @@ export function renderDomainPage(props: DomainPageProps): string {
 
   ${watch.releaseStartAt != null || watch.releaseEndAt != null ? `<section class="card"><h2>Processo de liberação</h2><dl class="detail">${releaseRows}</dl></section>` : ""}
 
+  ${detailsCard(watch, actionBase)}
+
+  ${props.preferences != null ? renderDomainPreferencesCard(props.preferences, watch.id, actionBase) : ""}
+
   <section class="card">
     <h2>Ações</h2>
     ${monitoringActions(watch, actionBase)}
     <div class="actions">
+      <a class="button button--ghost" data-testid="calendar-export" href="${escapeHtml(actionBase)}/calendar.ics?domain=${encodeURIComponent(watch.id)}">Exportar calendário (.ics)</a>
       <a class="button button--ghost" href="${escapeHtml(registrarUrl)}" target="_blank" rel="noopener noreferrer">Registrar domínio (Registro.br) ↗</a>
     </div>
   </section>

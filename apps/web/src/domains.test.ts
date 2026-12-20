@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  applyFilters,
+  toListQuery,
   DEFAULT_SORT,
   parseFilters,
   sortDomains,
@@ -33,6 +33,8 @@ function watch(overrides: Partial<DomainWatchDto>): DomainWatchDto {
     availableSince: null,
     checkFailureCount: 0,
     clientVersions: null,
+    tags: [],
+    notes: null,
     ...overrides,
   };
 }
@@ -45,6 +47,7 @@ function filters(
     priority: "all",
     sort: DEFAULT_SORT,
     query: "",
+    tags: [],
     ...overrides,
   };
 }
@@ -58,6 +61,7 @@ test("parseFilters applies status, priority, sort and search query params", () =
     priority: "CRITICAL",
     sort: { key: "expiration", dir: "desc" },
     query: "meudominio",
+    tags: [],
   });
 });
 
@@ -70,6 +74,7 @@ test("parseFilters falls back to defaults for unknown values", () => {
     priority: "all",
     sort: DEFAULT_SORT,
     query: "",
+    tags: [],
   });
 });
 
@@ -164,75 +169,41 @@ test("sortDomains does not mutate the input array", () => {
   );
 });
 
-test("applyFilters keeps only matching priority when priority is set", () => {
-  const domains = [
-    watch({ domain: "crit.com.br", priority: "CRITICAL", status: "AVAILABLE" }),
-    watch({ domain: "low.com.br", priority: "LOW", status: "AVAILABLE" }),
-  ];
-  const result = applyFilters(domains, filters({ status: "available", priority: "CRITICAL" }));
-  assert.deepEqual(result.map((d) => d.domain), ["crit.com.br"]);
-});
-
-test("applyFilters buckets release statuses (RELEASE_PENDING + RELEASE_PROCESS)", () => {
-  const domains = [
-    watch({ domain: "pending.com.br", status: "RELEASE_PENDING" }),
-    watch({ domain: "process.com.br", status: "RELEASE_PROCESS" }),
-    watch({ domain: "available.com.br", status: "AVAILABLE" }),
-  ];
-  const result = applyFilters(domains, filters({ status: "release" }));
-  assert.deepEqual(result.map((d) => d.domain), ["pending.com.br", "process.com.br"]);
-});
-
-test("applyFilters buckets errors (CHECK_FAILED + UNKNOWN)", () => {
-  const domains = [
-    watch({ domain: "failed.com.br", status: "CHECK_FAILED" }),
-    watch({ domain: "unknown.com.br", status: "UNKNOWN" }),
-    watch({ domain: "ok.com.br", status: "REGISTERED" }),
-  ];
-  const result = applyFilters(domains, filters({ status: "errors" }));
-  assert.deepEqual(result.map((d) => d.domain), ["failed.com.br", "unknown.com.br"]);
-});
-
-test("applyFilters with status all and priority all returns everything", () => {
-  const domains = [
-    watch({ domain: "a.com.br", status: "AVAILABLE", priority: "CRITICAL" }),
-    watch({ domain: "b.com.br", status: "REGISTERED", priority: "LOW" }),
-  ];
-  const result = applyFilters(domains, filters());
-  assert.equal(result.length, 2);
-});
-
-test("applyFilters keeps only domains matching the search query, case-insensitive", () => {
-  const domains = [
-    watch({ domain: "meudominio.com.br" }),
-    watch({ domain: "outra.co.br" }),
-    watch({ domain: "sub.meudominio.com.br" }),
-  ];
-  const result = applyFilters(domains, filters({ query: "MEUDOMINIO" }));
+test("toListQuery maps the dashboard filters to API parameters", () => {
+  assert.deepEqual(toListQuery(filters()), { sort: "domain", order: "asc" });
   assert.deepEqual(
-    result.map((d) => d.domain),
-    ["meudominio.com.br", "sub.meudominio.com.br"],
+    toListQuery(
+      filters({
+        status: "release",
+        priority: "HIGH",
+        query: "abc",
+        tags: ["x", "y"],
+        sort: { key: "nextCheck", dir: "desc" },
+      }),
+    ),
+    {
+      q: "abc",
+      tags: ["x", "y"],
+      status: ["RELEASE_PENDING", "RELEASE_PROCESS"],
+      priority: "HIGH",
+      sort: "next_check_at",
+      order: "desc",
+    },
   );
 });
 
-test("applyFilters combines the search query with status and priority filters", () => {
-  const domains = [
-    watch({ domain: "critica.com.br", status: "AVAILABLE", priority: "CRITICAL" }),
-    watch({ domain: "critica-alta.com.br", status: "AVAILABLE", priority: "HIGH" }),
-    watch({ domain: "critica-registrada.com.br", status: "REGISTERED", priority: "CRITICAL" }),
-  ];
-  const result = applyFilters(
-    domains,
-    filters({ query: "critica", status: "available", priority: "CRITICAL" }),
-  );
-  assert.deepEqual(result.map((d) => d.domain), ["critica.com.br"]);
+test("toListQuery maps every state group and sort column", () => {
+  assert.deepEqual(toListQuery(filters({ status: "errors" })).status, ["CHECK_FAILED", "UNKNOWN"]);
+  assert.deepEqual(toListQuery(filters({ status: "available" })).status, ["AVAILABLE"]);
+  assert.equal(toListQuery(filters({ status: "all" })).status, undefined);
+  const keys = { domain: "domain", status: "status", expiration: "expiration_at", process: "release_at", nextCheck: "next_check_at", priority: "priority" } as const;
+  for (const [key, api] of Object.entries(keys)) {
+    assert.equal(toListQuery(filters({ sort: { key: key as keyof typeof keys, dir: "asc" } })).sort, api);
+  }
 });
 
-test("applyFilters with an empty query does not filter by name", () => {
-  const domains = [
-    watch({ domain: "a.com.br", status: "AVAILABLE" }),
-    watch({ domain: "b.com.br", status: "REGISTERED" }),
-  ];
-  const result = applyFilters(domains, filters({ query: "" }));
-  assert.equal(result.length, 2);
+test("parseFilters reads repeatable tag params, normalized and deduplicated", () => {
+  const f = parseFilters(new URLSearchParams("tag=Cliente&tag=vip&tag=cliente&tag="));
+  assert.deepEqual(f.tags, ["cliente", "vip"]);
+  assert.deepEqual(parseFilters(new URLSearchParams("")).tags, []);
 });

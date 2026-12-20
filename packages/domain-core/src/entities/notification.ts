@@ -1,6 +1,12 @@
-export type NotificationChannel = "email" | "dashboard";
+export type NotificationChannel =
+  | "email"
+  | "dashboard"
+  | "ntfy"
+  | "discord"
+  | "telegram"
+  | "apprise";
 
-export type NotificationStatus = "PENDING" | "SENT" | "FAILED";
+export type NotificationStatus = "PENDING" | "SENDING" | "SENT" | "FAILED";
 
 export interface Notification {
   id: string;
@@ -20,4 +26,8 @@ export interface Notification {
   /** When the dashboard notification was marked as read (RF-020). */
   readAt: string | null;
   createdAt: string;
+  /** Earliest time a retry may be sent (backoff); null = due immediately. */
+  nextAttemptAt: string | null;
+  /** When a dispatcher reserved the row (status SENDING); null otherwise. */
+  lockedAt: string | null;
 }

@@ -39,6 +39,8 @@ export interface DomainWatchDto {
   availableSince: string | null;
   checkFailureCount: number;
   clientVersions: Record<string, string> | null;
+  tags: string[];
+  notes: string | null;
 }
 
 /** Wire shape of an audit event, as returned by the API. */
@@ -75,7 +77,30 @@ export interface NotificationDto {
 /** Wire shape of notification settings (RF-021). */
 export interface NotificationSettingsDto {
   notificationEmail: string | null;
+  /** Longest lead time (kept as an integer for older clients). */
   expirationNoticeDays: number;
+  expirationNoticeDaysList: number[];
+}
+
+/** One cell of the event x channel matrix (`GET /notification-preferences`). */
+export interface PreferenceCellDto {
+  eventType: string;
+  channel: string;
+  enabled: boolean;
+  /** True when the value comes from the level above (global default or system default). */
+  inherited: boolean;
+}
+
+export interface PreferenceMatrixDto {
+  /** Channels active in this instance. */
+  channels: string[];
+  preferences: PreferenceCellDto[];
+}
+
+export interface PreferenceRuleDto {
+  eventType: string;
+  channel: string;
+  enabled: boolean;
 }
 
 /** Source-level outcome of the initial check (LEX-20 diagnostic). */
@@ -94,19 +119,83 @@ export type RegisterDomainOutcome =
   | { kind: "created"; result: RegisterDomainResult }
   | { kind: "already_watched"; domain: string; watch: DomainWatchDto };
 
+/** One item of an import/batch report. */
+export interface ImportResultDto {
+  domain: string;
+  status: "created" | "duplicate" | "invalid";
+  id?: string;
+  error?: string;
+  line?: number;
+}
+
+/** Wire shape of `GET /stats` (`DashboardStats` in domain-core). */
+export interface StatsDto {
+  generatedAt: string;
+  totals: { domains: number; active: number; paused: number; available: number };
+  byStatus: Record<string, number>;
+  byPhase: Record<string, number>;
+  byPriority: Record<string, number>;
+  byTag: { name: string; count: number }[];
+  upcomingExpirations: { id: string; domain: string; status: string; expirationAt: string; daysLeft: number }[];
+  upcomingReleases: {
+    id: string;
+    domain: string;
+    status: string;
+    releaseStartAt: string;
+    releaseEndAt: string | null;
+    daysUntilStart: number;
+  }[];
+  expirationTimeline: { month: string; count: number }[];
+  recentActivity: { date: string; total: number; critical: number; high: number }[];
+}
+
+/** Server-side filters of `GET /domains`. */
+export interface DomainListQuery {
+  q?: string;
+  /** Required tags (AND). */
+  tags?: string[];
+  /** Any of these statuses. */
+  status?: string[];
+  priority?: string;
+  sort?: string;
+  order?: "asc" | "desc";
+}
+
 export interface DomainApiClient {
-  listDomains(): Promise<{ domains: DomainWatchDto[] }>;
+  getStats(): Promise<StatsDto>;
+  listDomains(query?: DomainListQuery): Promise<{ domains: DomainWatchDto[] }>;
+  /** Names of every tag in use (`GET /tags`). */
+  listTags(): Promise<string[]>;
   getDomain(id: string): Promise<DomainWatchDto>;
   getTimeline(id: string): Promise<DomainEventDto[]>;
   registerDomain(domain: string): Promise<RegisterDomainOutcome>;
   requestCheck(id: string): Promise<void>;
   setMonitoringState(id: string, state: "ACTIVE" | "PAUSED"): Promise<void>;
+  /** `PATCH /domains/:id` with tags (replaces the set) and/or notes. */
+  updateDomainDetails(id: string, patch: { tags?: string[]; notes?: string | null }): Promise<void>;
   deleteDomain(id: string): Promise<void>;
   listNotifications(): Promise<{ notifications: NotificationDto[] }>;
   markNotificationRead(id: string): Promise<NotificationDto>;
   clearNotifications(): Promise<{ cleared: number }>;
+  /** iCalendar export (`GET /calendar.ics`), optionally for a single domain. */
+  getCalendar(domainId?: string): Promise<string>;
+  /** `POST /domains/import` with a raw CSV or JSON body. */
+  importDomains(body: string, contentType: "text/csv" | "application/json"): Promise<{ results: ImportResultDto[] }>;
+  /** `GET /domains/export` as raw text. */
+  exportDomains(format: "csv" | "json"): Promise<string>;
+  getNotificationPreferences(): Promise<PreferenceMatrixDto>;
+  saveNotificationPreferences(rules: PreferenceRuleDto[]): Promise<PreferenceMatrixDto>;
+  getDomainNotificationPreferences(id: string): Promise<PreferenceMatrixDto>;
+  saveDomainNotificationPreferences(id: string, rules: PreferenceRuleDto[]): Promise<PreferenceMatrixDto>;
+  resetDomainNotificationPreferences(id: string): Promise<PreferenceMatrixDto>;
+  bulkSetNotificationPreference(input: {
+    domainIds: string[];
+    eventType: string;
+    channel: string;
+    enabled: boolean;
+  }): Promise<{ applied: number; unknown: string[] }>;
   getSettings(): Promise<NotificationSettingsDto>;
-  saveSettings(patch: { notificationEmail?: string | null; expirationNoticeDays?: number }): Promise<NotificationSettingsDto>;
+  saveSettings(patch: { notificationEmail?: string | null; expirationNoticeDaysList?: number[] }): Promise<NotificationSettingsDto>;
 }
 
 export interface ApiClientOptions {
@@ -172,8 +261,23 @@ export function createApiClient(options: ApiClientOptions): DomainApiClient {
   }
 
   return {
-    async listDomains() {
-      return request<{ domains: DomainWatchDto[] }>(`/domains`);
+    async getStats() {
+      return request<StatsDto>(`/stats`);
+    },
+    async listDomains(query) {
+      const params = new URLSearchParams();
+      if (query?.q) params.set("q", query.q);
+      for (const tag of query?.tags ?? []) params.append("tag", tag);
+      if (query?.status && query.status.length > 0) params.set("status", query.status.join(","));
+      if (query?.priority) params.set("priority", query.priority);
+      if (query?.sort) params.set("sort", query.sort);
+      if (query?.order) params.set("order", query.order);
+      const qs = params.toString();
+      return request<{ domains: DomainWatchDto[] }>(qs === "" ? `/domains` : `/domains?${qs}`);
+    },
+    async listTags() {
+      const body = await request<{ tags: { name: string }[] }>(`/tags`);
+      return body.tags.map((t) => t.name);
     },
     async getDomain(id: string) {
       return request<DomainWatchDto>(`/domains/${encodeURIComponent(id)}`);
@@ -232,6 +336,12 @@ export function createApiClient(options: ApiClientOptions): DomainApiClient {
         body: JSON.stringify({ monitoringState: state }),
       });
     },
+    async updateDomainDetails(id: string, patch: { tags?: string[]; notes?: string | null }) {
+      await request<DomainWatchDto>(`/domains/${encodeURIComponent(id)}`, {
+        method: "PATCH",
+        body: JSON.stringify(patch),
+      });
+    },
     async deleteDomain(id: string) {
       await request<null>(`/domains/${encodeURIComponent(id)}`, { method: "DELETE" });
     },
@@ -243,6 +353,65 @@ export function createApiClient(options: ApiClientOptions): DomainApiClient {
     },
     async clearNotifications() {
       return request<{ cleared: number }>(`/notifications/clear`, { method: "POST" });
+    },
+    async getCalendar(domainId?: string) {
+      const query = domainId != null ? `?domain=${encodeURIComponent(domainId)}` : "";
+      let res: Response;
+      try {
+        res = await doFetch(`${base}/calendar.ics${query}`);
+      } catch (error) {
+        throw new ApiError(0, error instanceof Error ? error.message : "network error", "network_error");
+      }
+      const text = await res.text();
+      if (!res.ok) throw new ApiError(res.status, `request failed with status ${res.status}`);
+      return text;
+    },
+    async importDomains(body, contentType) {
+      return request<{ results: ImportResultDto[] }>(`/domains/import`, {
+        method: "POST",
+        headers: { "content-type": contentType },
+        body,
+      });
+    },
+    async exportDomains(format) {
+      let res: Response;
+      try {
+        res = await doFetch(`${base}/domains/export?format=${format}`);
+      } catch (error) {
+        throw new ApiError(0, error instanceof Error ? error.message : "network error", "network_error");
+      }
+      const text = await res.text();
+      if (!res.ok) throw new ApiError(res.status, `request failed with status ${res.status}`);
+      return text;
+    },
+    async getNotificationPreferences() {
+      return request<PreferenceMatrixDto>(`/notification-preferences`);
+    },
+    async saveNotificationPreferences(rules) {
+      return request<PreferenceMatrixDto>(`/notification-preferences`, {
+        method: "PUT",
+        body: JSON.stringify({ preferences: rules }),
+      });
+    },
+    async getDomainNotificationPreferences(id) {
+      return request<PreferenceMatrixDto>(`/domains/${encodeURIComponent(id)}/notification-preferences`);
+    },
+    async saveDomainNotificationPreferences(id, rules) {
+      return request<PreferenceMatrixDto>(`/domains/${encodeURIComponent(id)}/notification-preferences`, {
+        method: "PUT",
+        body: JSON.stringify({ preferences: rules }),
+      });
+    },
+    async resetDomainNotificationPreferences(id) {
+      return request<PreferenceMatrixDto>(`/domains/${encodeURIComponent(id)}/notification-preferences`, {
+        method: "DELETE",
+      });
+    },
+    async bulkSetNotificationPreference(input) {
+      return request<{ applied: number; unknown: string[] }>(`/notification-preferences/bulk`, {
+        method: "POST",
+        body: JSON.stringify(input),
+      });
     },
     async getSettings() {
       return request<NotificationSettingsDto>(`/settings`);

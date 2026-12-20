@@ -5,12 +5,23 @@
  *   POST /domains            — register a `.br` domain, run the initial
  *                              check and return the initial diagnostic
  *                              (AC01/AC02/AC03)
- *   GET  /domains            — list watched domains
+ *   POST /domains/batch      — register up to 200 domains, per-item report
+ *   POST /domains/import     — import CSV/JSON (raw body, max 1 MB)
+ *   GET  /domains/export     — export CSV (default) or JSON (?format=)
+ *   GET  /domains            — list watched domains (filters: q, tag, status,
+ *                              priority, monitoringState; sort, order)
+ *   GET  /tags               — tags with domain counts
+ *   GET  /stats              — dashboard figures (totals, breakdowns, upcoming
+ *                              expirations/releases, timelines)
+ *   GET/PUT /notification-preferences           — global alert rules
+ *   GET/PUT/DELETE /domains/:id/notification-preferences — per-domain overrides
+ *   POST /notification-preferences/bulk         — one rule for many domains
  *   GET  /domains/:id        — detail (state, dates, monitoring)
  *   GET  /domains/:id/timeline — audit event timeline (RF-017, AC10)
  *   POST /domains/:id/check  — manual immediate check (enqueue job, RF-027)
- *   PATCH /domains/:id       — pause/resume monitoring (RF-022)
+ *   PATCH /domains/:id       — pause/resume monitoring (RF-022), tags and notes
  *   DELETE /domains/:id      — stop/remove monitoring (RF-023)
+ *   GET  /calendar.ics       — iCalendar export (optional ?domain=<id>)
  *   GET  /health             — healthcheck
  *
  * Responses are JSON; dates are ISO-8601 UTC (RNF-018). The app is built on
@@ -24,14 +35,39 @@ import {
   type DomainWatchRepository,
   type MonitoringState,
   type Notification,
+  type NotificationChannel,
+  type NotificationPreferenceRepository,
   type NotificationRepository,
   type NotificationSettingsRepository,
+  isPreferenceChannel,
+  isPreferenceEventType,
+  PREFERENCE_EVENT_TYPES,
+  type PreferenceInput,
+  type PreferenceRule,
+  DEFAULT_EXPIRATION_NOTICE_DAYS,
+  generateCalendar,
+  normalizeNoticeDays,
   type PhaseFrequency,
+  type ReleaseProcessRepository,
   type ScheduledJobRepository,
+  type StatsRepository,
+  type TagRepository,
+  normalizeNotes,
+  normalizeTags,
+  TagValidationError,
 } from "@domainhunter/domain-core";
 import type { MonitoringPhase } from "@domainhunter/domain-core";
 import type { IsavailProvider, RdapProvider, WhoisProvider } from "@domainhunter/providers";
-import { BrDomainError, registerDomain } from "../application/registration.ts";
+import { BrDomainError, registerDomain, type RegisterOptions } from "../application/registration.ts";
+import { MAX_BATCH_SIZE, registerBatch, type BatchItemInput } from "../application/batch.ts";
+import {
+  exportCsv,
+  exportJson,
+  ImportFormatError,
+  parseImportCsv,
+  parseImportJson,
+} from "../application/import-export.ts";
+import { DomainQueryError, parseDomainQuery, queryWatches } from "../application/domain-query.ts";
 
 export interface DomainAppDeps {
   watches: DomainWatchRepository;
@@ -41,6 +77,16 @@ export interface DomainAppDeps {
   notifications?: NotificationRepository;
   /** Notification settings (RF-021): alert email + expiration lead time. */
   settings?: NotificationSettingsRepository;
+  /** Notification preferences per event, channel and domain. */
+  preferences?: NotificationPreferenceRepository;
+  /** Channels active in this instance (defaults to the panel only). */
+  activeChannels?: () => NotificationChannel[];
+  /** Per-domain tags (also used by filters and import/export). */
+  tags?: TagRepository;
+  /** Aggregated dashboard statistics (`GET /stats`). */
+  stats?: StatsRepository;
+  /** Release processes, used by the calendar export. */
+  releaseProcesses?: ReleaseProcessRepository;
   providers: {
     whois: WhoisProvider;
     rdap: RdapProvider;
@@ -68,7 +114,7 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
   res.end(JSON.stringify(body));
 }
 
-async function readJsonBody(req: IncomingMessage): Promise<unknown> {
+async function readRawBody(req: IncomingMessage): Promise<string> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
@@ -81,7 +127,11 @@ async function readJsonBody(req: IncomingMessage): Promise<unknown> {
     }
     chunks.push(buffer);
   }
-  const raw = Buffer.concat(chunks).toString("utf8");
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+async function readJsonBody(req: IncomingMessage): Promise<unknown> {
+  const raw = await readRawBody(req);
   if (raw.length === 0) return undefined;
   try {
     return JSON.parse(raw);
@@ -117,6 +167,7 @@ function serializeWatch(watch: DomainWatch): Record<string, unknown> {
     availableSince: watch.availableSince,
     checkFailureCount: watch.checkFailureCount,
     clientVersions: watch.clientVersions,
+    notes: watch.notes,
   };
 }
 
@@ -178,7 +229,163 @@ function serializeDashboardNotification(
   };
 }
 
+const MAX_BULK_PREFERENCE_DOMAINS = 500;
+
+class PreferenceValidationError extends Error {}
+
+/** Validates `{ preferences: [{ eventType, channel, enabled }] }`. */
+function parsePreferenceList(body: unknown): PreferenceInput[] {
+  const list = (body as { preferences?: unknown } | null | undefined)?.preferences;
+  if (!Array.isArray(list)) throw new PreferenceValidationError("preferences deve ser uma lista");
+  const seen = new Set<string>();
+  return list.map((raw) => {
+    const item = (raw ?? {}) as { eventType?: unknown; channel?: unknown; enabled?: unknown };
+    if (!isPreferenceEventType(item.eventType)) {
+      throw new PreferenceValidationError(`eventType desconhecido: ${String(item.eventType)}`);
+    }
+    if (!isPreferenceChannel(item.channel)) {
+      throw new PreferenceValidationError(`channel desconhecido: ${String(item.channel)}`);
+    }
+    if (typeof item.enabled !== "boolean") throw new PreferenceValidationError("enabled deve ser booleano");
+    const key = `${item.eventType}|${item.channel}`;
+    if (seen.has(key)) throw new PreferenceValidationError(`regra duplicada: ${key}`);
+    seen.add(key);
+    return { eventType: item.eventType, channel: item.channel, enabled: item.enabled };
+  });
+}
+
 export function createDomainApp(deps: DomainAppDeps): DomainApp {
+  /**
+   * Full event x active-channel matrix. `inherited` is true when the value
+   * comes from the level above (domain view: the global set or the default;
+   * global view: the default, i.e. enabled).
+   */
+  function preferenceMatrix(domainWatchId: string | null): Record<string, unknown> {
+    const channels = deps.activeChannels?.() ?? ["dashboard"];
+    const global = deps.preferences?.listGlobal() ?? [];
+    const own = domainWatchId != null ? (deps.preferences?.listForDomain(domainWatchId) ?? []) : global;
+    const find = (rules: PreferenceRule[], eventType: string, channel: string) =>
+      rules.find((r) => r.eventType === eventType && r.channel === channel);
+    const preferences = PREFERENCE_EVENT_TYPES.flatMap((eventType) =>
+      channels.map((channel) => {
+        const rule = find(own, eventType, channel);
+        if (rule) return { eventType, channel, enabled: rule.enabled, inherited: false };
+        const fallback = domainWatchId != null ? find(global, eventType, channel) : undefined;
+        return { eventType, channel, enabled: fallback?.enabled ?? true, inherited: true };
+      }),
+    );
+    return { channels, preferences };
+  }
+
+  async function readPreferenceBody(req: IncomingMessage, res: ServerResponse): Promise<{ ok: true; body: unknown } | { ok: false }> {
+    try {
+      return { ok: true, body: await readJsonBody(req) };
+    } catch (error) {
+      const code = (error as { code?: string }).code;
+      if (code === "BODY_TOO_LARGE") sendJson(res, 413, { error: "body_too_large" });
+      else sendJson(res, 400, { error: "invalid_json" });
+      return { ok: false };
+    }
+  }
+
+  function sendPreferenceError(res: ServerResponse, error: unknown): void {
+    if (error instanceof PreferenceValidationError) {
+      sendJson(res, 400, { error: "invalid_preferences", message: error.message });
+      return;
+    }
+    throw error;
+  }
+
+  /** GET/PUT /notification-preferences (global set). */
+  async function handleGlobalPreferences(method: string, req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (!deps.preferences) {
+      sendJson(res, 501, { error: "preferences_unavailable" });
+      return;
+    }
+    if (method === "PUT") {
+      const read = await readPreferenceBody(req, res);
+      if (!read.ok) return;
+      try {
+        deps.preferences.replaceGlobal(parsePreferenceList(read.body), deps.activeChannels?.() ?? ["dashboard"]);
+      } catch (error) {
+        sendPreferenceError(res, error);
+        return;
+      }
+    }
+    sendJson(res, 200, preferenceMatrix(null));
+  }
+
+  /** GET/PUT/DELETE /domains/:id/notification-preferences. */
+  async function handleDomainPreferences(
+    id: string,
+    method: string,
+    req: IncomingMessage,
+    res: ServerResponse,
+  ): Promise<void> {
+    if (!deps.preferences) {
+      sendJson(res, 501, { error: "preferences_unavailable" });
+      return;
+    }
+    if (!deps.watches.findById(id)) {
+      sendJson(res, 404, { error: "not_found", id });
+      return;
+    }
+    if (method === "PUT") {
+      const read = await readPreferenceBody(req, res);
+      if (!read.ok) return;
+      try {
+        deps.preferences.replaceForDomain(id, parsePreferenceList(read.body), deps.activeChannels?.() ?? ["dashboard"]);
+      } catch (error) {
+        sendPreferenceError(res, error);
+        return;
+      }
+    } else if (method === "DELETE") {
+      deps.preferences.clearForDomain(id);
+    }
+    sendJson(res, 200, preferenceMatrix(id));
+  }
+
+  /** POST /notification-preferences/bulk: one rule applied to many domains. */
+  async function handleBulkPreferences(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    if (!deps.preferences) {
+      sendJson(res, 501, { error: "preferences_unavailable" });
+      return;
+    }
+    const read = await readPreferenceBody(req, res);
+    if (!read.ok) return;
+    const body = (read.body ?? {}) as { domainIds?: unknown; eventType?: unknown; channel?: unknown; enabled?: unknown };
+    let message: string | null = null;
+    if (!Array.isArray(body.domainIds) || body.domainIds.length === 0 || !body.domainIds.every((v) => typeof v === "string")) {
+      message = "domainIds deve ser uma lista não vazia de textos";
+    } else if (body.domainIds.length > MAX_BULK_PREFERENCE_DOMAINS) {
+      message = `no máximo ${MAX_BULK_PREFERENCE_DOMAINS} domínios por requisição`;
+    } else if (!isPreferenceEventType(body.eventType)) {
+      message = "eventType desconhecido";
+    } else if (!isPreferenceChannel(body.channel)) {
+      message = "channel desconhecido";
+    } else if (typeof body.enabled !== "boolean") {
+      message = "enabled deve ser booleano";
+    }
+    if (message != null) {
+      sendJson(res, 400, { error: "invalid_preferences", message });
+      return;
+    }
+    const ids = [...new Set(body.domainIds as string[])];
+    const known = ids.filter((id) => deps.watches.findById(id) != null);
+    const unknown = ids.filter((id) => !known.includes(id));
+    deps.preferences.upsertMany(known, {
+      eventType: body.eventType as PreferenceInput["eventType"],
+      channel: body.channel as PreferenceInput["channel"],
+      enabled: body.enabled as boolean,
+    });
+    sendJson(res, 200, { applied: known.length, unknown });
+  }
+
+  /** Watch JSON plus its tags (empty when no tag store is configured). */
+  function serializeWatchWithTags(watch: DomainWatch, tags?: readonly string[]): Record<string, unknown> {
+    return { ...serializeWatch(watch), tags: tags ?? deps.tags?.tagsFor(watch.id) ?? [] };
+  }
+
   /** Dashboard notifications across all watched domains, newest first (RF-020). */
   function handleGetDashboardNotifications(_req: IncomingMessage, res: ServerResponse): void {
     if (!deps.notifications) {
@@ -226,14 +433,23 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
   /** Read notification settings (RF-021): alert email + expiration lead time. */
   function handleGetSettings(_req: IncomingMessage, res: ServerResponse): void {
     if (!deps.settings) {
-      sendJson(res, 200, { notificationEmail: null, expirationNoticeDays: 45 });
+      sendJson(res, 200, settingsPayload(null, [...DEFAULT_EXPIRATION_NOTICE_DAYS]));
       return;
     }
     const settings = deps.settings.get();
-    sendJson(res, 200, {
-      notificationEmail: settings.notificationEmail,
-      expirationNoticeDays: settings.expirationNoticeDays,
-    });
+    sendJson(res, 200, settingsPayload(settings.notificationEmail, settings.expirationNoticeDays));
+  }
+
+  /**
+   * Wire shape of the settings. `expirationNoticeDays` stays an integer (the
+   * longest lead time) for older clients; the full list is `expirationNoticeDaysList`.
+   */
+  function settingsPayload(notificationEmail: string | null, list: readonly number[]) {
+    return {
+      notificationEmail,
+      expirationNoticeDays: list.length > 0 ? Math.max(...list) : 0,
+      expirationNoticeDaysList: [...list],
+    };
   }
 
   /** Update notification settings (RF-021). */
@@ -255,38 +471,41 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
       return;
     }
     const notificationEmail = (body as { notificationEmail?: unknown } | undefined)?.notificationEmail;
-    const expirationNoticeDays = (body as { expirationNoticeDays?: unknown } | undefined)?.expirationNoticeDays;
+    const rawDays = body as { expirationNoticeDays?: unknown; expirationNoticeDaysList?: unknown } | undefined;
+    // The list wins when both are sent.
+    const expirationNoticeDays =
+      rawDays?.expirationNoticeDaysList !== undefined ? rawDays.expirationNoticeDaysList : rawDays?.expirationNoticeDays;
+    const daysField = rawDays?.expirationNoticeDaysList !== undefined ? "expirationNoticeDaysList" : "expirationNoticeDays";
 
     if (notificationEmail !== undefined && notificationEmail !== null && typeof notificationEmail !== "string") {
       sendJson(res, 400, { error: "invalid_email", message: "notificationEmail must be a string or null" });
       return;
     }
-    if (
-      expirationNoticeDays !== undefined &&
-      (typeof expirationNoticeDays !== "number" ||
-        !Number.isInteger(expirationNoticeDays) ||
-        expirationNoticeDays < 1 ||
-        expirationNoticeDays > 365)
-    ) {
-      sendJson(res, 400, {
-        error: "invalid_expiration_notice_days",
-        message: "expirationNoticeDays must be an integer between 1 and 365",
-      });
-      return;
+    let noticeDays: number[] | undefined;
+    if (expirationNoticeDays !== undefined) {
+      const result =
+        daysField === "expirationNoticeDaysList" && !Array.isArray(expirationNoticeDays)
+          ? ({ ok: false, message: "must be an array" } as const)
+          : normalizeNoticeDays(expirationNoticeDays);
+      if (!result.ok) {
+        sendJson(res, 400, {
+          error: "invalid_expiration_notice_days",
+          message: `${daysField} invalid: ${result.message}`,
+        });
+        return;
+      }
+      noticeDays = result.value;
     }
 
-    const patch: { notificationEmail?: string | null; expirationNoticeDays?: number } = {};
+    const patch: { notificationEmail?: string | null; expirationNoticeDays?: number[] } = {};
     if (notificationEmail !== undefined) {
       patch.notificationEmail = notificationEmail === "" ? null : (notificationEmail as string).trim();
     }
-    if (expirationNoticeDays !== undefined) {
-      patch.expirationNoticeDays = expirationNoticeDays as number;
+    if (noticeDays !== undefined) {
+      patch.expirationNoticeDays = noticeDays;
     }
     const settings = deps.settings.update(patch);
-    sendJson(res, 200, {
-      notificationEmail: settings.notificationEmail,
-      expirationNoticeDays: settings.expirationNoticeDays,
-    });
+    sendJson(res, 200, settingsPayload(settings.notificationEmail, settings.expirationNoticeDays));
   }
 
   async function handlePostDomains(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -321,6 +540,8 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
         ...(deps.approachingWindowMs != null
           ? { approachingWindowMs: deps.approachingWindowMs }
           : {}),
+        ...(deps.settings != null ? { settings: deps.settings } : {}),
+        ...(deps.tags != null ? { tags: deps.tags } : {}),
       });
     } catch (error) {
       if (error instanceof BrDomainError) {
@@ -339,19 +560,148 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
       sendJson(res, 409, {
         error: "domain_already_watched",
         domain: result.watch.domain,
-        watch: serializeWatch(result.watch),
+        watch: serializeWatchWithTags(result.watch),
       });
       return;
     }
 
     sendJson(res, 201, {
-      ...serializeWatch(result.watch),
+      ...serializeWatchWithTags(result.watch),
       initialCheck: result.diagnostic,
     });
   }
 
-  function handleGetDomains(_req: IncomingMessage, res: ServerResponse): void {
-    sendJson(res, 200, { domains: deps.watches.findAll().map(serializeWatch) });
+  /**
+   * Shared by batch and import. Domains are registered right away and their
+   * initial checks stay queued as `INITIAL` jobs: the worker runs them with its
+   * own spacing/retry, so the request never waits for provider queries.
+   */
+  async function runBatch(items: BatchItemInput[]): Promise<unknown[]> {
+    return registerBatch(items, {
+      register: (domain: string, options: RegisterOptions) =>
+        registerDomain(
+          domain,
+          {
+            watches: deps.watches,
+            events: deps.events,
+            jobs: deps.jobs,
+            providers: deps.providers,
+            ...(deps.clock != null ? { clock: deps.clock } : {}),
+            ...(deps.frequencies != null ? { frequencies: deps.frequencies } : {}),
+            ...(deps.approachingWindowMs != null
+              ? { approachingWindowMs: deps.approachingWindowMs }
+              : {}),
+            ...(deps.settings != null ? { settings: deps.settings } : {}),
+            ...(deps.tags != null ? { tags: deps.tags } : {}),
+          },
+          { ...options, deferInitialCheck: true },
+        ),
+    });
+  }
+
+  async function handlePostBatch(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    let body: unknown;
+    try {
+      body = await readJsonBody(req);
+    } catch (error) {
+      if ((error as { code?: string }).code === "BODY_TOO_LARGE") {
+        sendJson(res, 413, { error: "body_too_large" });
+        return;
+      }
+      sendJson(res, 400, { error: "invalid_json" });
+      return;
+    }
+    const domains = (body as { domains?: unknown } | undefined)?.domains;
+    if (!Array.isArray(domains) || domains.some((d) => typeof d !== "string")) {
+      sendJson(res, 400, { error: "invalid_domains", message: "domains must be an array of strings" });
+      return;
+    }
+    if (domains.length > MAX_BATCH_SIZE) {
+      sendJson(res, 400, {
+        error: "batch_too_large",
+        message: `at most ${MAX_BATCH_SIZE} domains per request`,
+      });
+      return;
+    }
+    const results = await runBatch((domains as string[]).map((domain) => ({ domain })));
+    sendJson(res, 200, { results });
+  }
+
+  async function handlePostImport(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const contentType = (req.headers["content-type"] ?? "").split(";")[0]?.trim().toLowerCase() ?? "";
+    if (contentType !== "text/csv" && contentType !== "application/json") {
+      sendJson(res, 415, {
+        error: "unsupported_media_type",
+        message: "use Content-Type text/csv or application/json",
+      });
+      return;
+    }
+    let raw: string;
+    try {
+      raw = await readRawBody(req);
+    } catch {
+      sendJson(res, 413, { error: "body_too_large" });
+      return;
+    }
+    let items: BatchItemInput[];
+    try {
+      items =
+        contentType === "text/csv" ? parseImportCsv(raw) : parseImportJson(JSON.parse(raw) as unknown);
+    } catch (error) {
+      if (error instanceof ImportFormatError) {
+        sendJson(res, 400, { error: "invalid_import", message: error.message });
+        return;
+      }
+      sendJson(res, 400, { error: "invalid_json" });
+      return;
+    }
+    const results = await runBatch(items);
+    sendJson(res, 200, { results });
+  }
+
+  function handleGetExport(url: URL, res: ServerResponse): void {
+    const format = url.searchParams.get("format") ?? "csv";
+    if (format !== "csv" && format !== "json") {
+      sendJson(res, 400, { error: "invalid_format", message: "format must be csv or json" });
+      return;
+    }
+    const watches = deps.watches.findAll();
+    const isCsv = format === "csv";
+    res.writeHead(200, {
+      "content-type": isCsv ? "text/csv; charset=utf-8" : "application/json; charset=utf-8",
+      "content-disposition": `attachment; filename="domainhunter-domains.${format}"`,
+      "connection": "close",
+    });
+    const tagsByWatch = deps.tags?.tagsByWatch() ?? new Map<string, string[]>();
+    res.end(isCsv ? exportCsv(watches, tagsByWatch) : exportJson(watches, tagsByWatch));
+  }
+
+  function handleGetDomains(url: URL, res: ServerResponse): void {
+    let query;
+    try {
+      query = parseDomainQuery(url.searchParams);
+    } catch (error) {
+      if (error instanceof DomainQueryError) {
+        sendJson(res, 400, { error: "invalid_query", message: error.message });
+        return;
+      }
+      throw error;
+    }
+    const tagsByWatch = deps.tags?.tagsByWatch() ?? new Map<string, string[]>();
+    const watches = queryWatches(deps.watches.findAll(), tagsByWatch, query);
+    sendJson(res, 200, { domains: watches.map((w) => serializeWatchWithTags(w, tagsByWatch.get(w.id) ?? [])) });
+  }
+
+  function handleGetTags(res: ServerResponse): void {
+    sendJson(res, 200, { tags: deps.tags?.listWithCounts() ?? [] });
+  }
+
+  function handleGetStats(res: ServerResponse): void {
+    if (deps.stats == null) {
+      sendJson(res, 404, { error: "not_found" });
+      return;
+    }
+    sendJson(res, 200, deps.stats.compute(deps.clock?.() ?? new Date().toISOString()));
   }
 
   function handleGetDomain(id: string, _req: IncomingMessage, res: ServerResponse): void {
@@ -360,7 +710,7 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
       sendJson(res, 404, { error: "not_found", id });
       return;
     }
-    sendJson(res, 200, serializeWatch(watch));
+    sendJson(res, 200, serializeWatchWithTags(watch));
   }
 
   function handleGetTimeline(id: string, _req: IncomingMessage, res: ServerResponse): void {
@@ -410,7 +760,7 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
     sendJson(res, 202, {
       status: "queued",
       job: { id: job.id, kind: job.kind, runAt: job.runAt },
-      watch: serializeWatch(watch),
+      watch: serializeWatchWithTags(watch),
     });
   }
 
@@ -433,22 +783,50 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
       sendJson(res, 400, { error: "invalid_json" });
       return;
     }
-    const monitoringState = (body as { monitoringState?: unknown } | undefined)?.monitoringState;
-    if (monitoringState !== "PAUSED" && monitoringState !== "ACTIVE") {
+    const fields = (body ?? {}) as { monitoringState?: unknown; tags?: unknown; notes?: unknown };
+    const hasState = fields.monitoringState !== undefined;
+    const hasTags = fields.tags !== undefined;
+    const hasNotes = fields.notes !== undefined;
+    if (!hasTags && !hasNotes && fields.monitoringState !== "PAUSED" && fields.monitoringState !== "ACTIVE") {
       sendJson(res, 400, {
         error: "invalid_monitoring_state",
         message: "monitoringState must be PAUSED or ACTIVE",
       });
       return;
     }
-    const updated = deps.watches.update(id, {
-      monitoringState: monitoringState as MonitoringState,
-    });
+    if (hasState && fields.monitoringState !== "PAUSED" && fields.monitoringState !== "ACTIVE") {
+      sendJson(res, 400, {
+        error: "invalid_monitoring_state",
+        message: "monitoringState must be PAUSED or ACTIVE",
+      });
+      return;
+    }
+    let tags: string[] | undefined;
+    let notes: string | null | undefined;
+    try {
+      if (hasTags) tags = normalizeTags(fields.tags);
+      if (hasNotes) notes = normalizeNotes(fields.notes);
+    } catch (error) {
+      if (error instanceof TagValidationError) {
+        sendJson(res, 400, { error: "invalid_tags_or_notes", message: error.message });
+        return;
+      }
+      throw error;
+    }
+    if (tags != null && deps.tags == null) {
+      sendJson(res, 501, { error: "tags_unavailable", message: "tag store not configured" });
+      return;
+    }
+    const patch: Partial<DomainWatch> = {};
+    if (hasState) patch.monitoringState = fields.monitoringState as MonitoringState;
+    if (notes !== undefined) patch.notes = notes;
+    const updated = deps.watches.update(id, patch);
     if (!updated) {
       sendJson(res, 404, { error: "not_found", id });
       return;
     }
-    sendJson(res, 200, serializeWatch(updated));
+    if (tags != null) deps.tags!.setTags(id, tags);
+    sendJson(res, 200, serializeWatchWithTags(updated));
   }
 
   /** Stop and remove monitoring (RF-023). Soft delete per repository. */
@@ -461,6 +839,39 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
     deps.watches.delete(id);
     res.writeHead(204, { "connection": "close" });
     res.end();
+  }
+
+  /** iCalendar export of expirations and release windows. */
+  function handleGetCalendar(url: URL, res: ServerResponse): void {
+    const domainId = url.searchParams.get("domain");
+    let watches: DomainWatch[];
+    if (domainId != null && domainId !== "") {
+      const watch = deps.watches.findById(domainId);
+      if (!watch) {
+        sendJson(res, 404, { error: "not_found", id: domainId });
+        return;
+      }
+      watches = [watch];
+    } else {
+      watches = deps.watches.findAll();
+    }
+    const noticeDays = deps.settings?.get().expirationNoticeDays ?? [...DEFAULT_EXPIRATION_NOTICE_DAYS];
+    const domains = watches.map((watch) => ({
+      watch,
+      releaseProcess:
+        watch.releaseProcessId != null ? (deps.releaseProcesses?.findById(watch.releaseProcessId) ?? null) : null,
+    }));
+    const body = generateCalendar({
+      domains,
+      noticeDays,
+      now: deps.clock?.() ?? new Date().toISOString(),
+    });
+    res.writeHead(200, {
+      "content-type": "text/calendar; charset=utf-8",
+      "content-disposition": 'inline; filename="domainhunter.ics"',
+      "connection": "close",
+    });
+    res.end(body);
   }
 
   function handleHealth(_req: IncomingMessage, res: ServerResponse): void {
@@ -479,13 +890,59 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
           return;
         }
 
+        if (method === "GET" && path === "/calendar.ics") {
+          handleGetCalendar(url, res);
+          return;
+        }
+
+        if (method === "POST" && path === "/domains/batch") {
+          await handlePostBatch(req, res);
+          return;
+        }
+
+        if (method === "POST" && path === "/domains/import") {
+          await handlePostImport(req, res);
+          return;
+        }
+
+        if (method === "GET" && path === "/domains/export") {
+          handleGetExport(url, res);
+          return;
+        }
+
         if (method === "POST" && path === "/domains") {
           await handlePostDomains(req, res);
           return;
         }
 
+        if (path === "/notification-preferences/bulk" && method === "POST") {
+          await handleBulkPreferences(req, res);
+          return;
+        }
+
+        if (path === "/notification-preferences" && (method === "GET" || method === "PUT")) {
+          await handleGlobalPreferences(method, req, res);
+          return;
+        }
+
+        const preferencesMatch = path.match(/^\/domains\/([^/]+)\/notification-preferences$/);
+        if (preferencesMatch && (method === "GET" || method === "PUT" || method === "DELETE")) {
+          await handleDomainPreferences(decodeURIComponent(preferencesMatch[1] ?? ""), method, req, res);
+          return;
+        }
+
+        if (method === "GET" && path === "/tags") {
+          handleGetTags(res);
+          return;
+        }
+
+        if (method === "GET" && path === "/stats") {
+          handleGetStats(res);
+          return;
+        }
+
         if (method === "GET" && path === "/domains") {
-          handleGetDomains(req, res);
+          handleGetDomains(url, res);
           return;
         }
 
@@ -552,8 +1009,9 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
 
         sendJson(res, 404, { error: "not_found", path });
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        sendJson(res, 500, { error: "internal_error", message });
+        // Never echo driver/SQL messages to the client; log them instead.
+        console.error("unexpected error handling request", error);
+        sendJson(res, 500, { error: "internal_error", message: "Erro interno. Tente novamente." });
       }
     },
   };

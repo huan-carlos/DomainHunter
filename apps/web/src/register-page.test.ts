@@ -31,6 +31,8 @@ function makeWatch(overrides: Partial<DomainWatchDto> = {}): DomainWatchDto {
     availableSince: null,
     checkFailureCount: 0,
     clientVersions: null,
+    tags: [],
+    notes: null,
     ...overrides,
   };
 }

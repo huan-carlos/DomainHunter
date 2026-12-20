@@ -9,6 +9,7 @@ import {
   SqliteDomainWatchRepository,
   SqliteNotificationRepository,
   SqliteNotificationSettingsRepository,
+  SqliteReleaseProcessRepository,
   SqliteScheduledJobRepository,
 } from "@domainhunter/domain-core";
 import { createDomainApp, type DomainAppDeps } from "./app.ts";
@@ -579,7 +580,8 @@ describe("notification settings routes (RF-021, LEX-28)", () => {
       const { status, body } = await getJson(port, "/settings");
       assert.equal(status, 200);
       assert.equal(body.notificationEmail, null);
-      assert.equal(body.expirationNoticeDays, 45);
+      assert.equal(body.expirationNoticeDays, 90);
+      assert.deepEqual(body.expirationNoticeDaysList, [90, 30, 7, 2]);
     } finally {
       await close();
     }
@@ -593,15 +595,17 @@ describe("notification settings routes (RF-021, LEX-28)", () => {
     try {
       const { status, body } = await putJson(port, "/settings", {
         notificationEmail: "alertas@domainhunter.local",
-        expirationNoticeDays: 30,
+        expirationNoticeDays: [7, 60, 30],
       });
       assert.equal(status, 200);
       assert.equal(body.notificationEmail, "alertas@domainhunter.local");
-      assert.equal(body.expirationNoticeDays, 30);
+      assert.equal(body.expirationNoticeDays, 60);
+      assert.deepEqual(body.expirationNoticeDaysList, [60, 30, 7]);
 
       const reread = await getJson(port, "/settings");
       assert.equal(reread.body.notificationEmail, "alertas@domainhunter.local");
-      assert.equal(reread.body.expirationNoticeDays, 30);
+      assert.equal(reread.body.expirationNoticeDays, 60);
+      assert.deepEqual(reread.body.expirationNoticeDaysList, [60, 30, 7]);
     } finally {
       await close();
     }
@@ -615,6 +619,112 @@ describe("notification settings routes (RF-021, LEX-28)", () => {
     try {
       const { status } = await putJson(port, "/settings", { expirationNoticeDays: 0 });
       assert.equal(status, 400);
+      for (const bad of [[], [7, 7], [0, 5], ["7"], Array.from({ length: 11 }, (_, i) => i + 1)]) {
+        const r = await putJson(port, "/settings", { expirationNoticeDays: bad });
+        assert.equal(r.status, 400, JSON.stringify(bad));
+      }
+    } finally {
+      await close();
+    }
+  });
+
+  it("PUT /settings accepts the legacy single integer as a one-item list", async () => {
+    const db = createInMemoryDatabase();
+    migrate(db);
+    const settings = new SqliteNotificationSettingsRepository(db);
+    const { port, close } = await startApp(makeDeps({ settings }));
+    try {
+      const { status, body } = await putJson(port, "/settings", { expirationNoticeDays: 30 });
+      assert.equal(status, 200);
+      assert.equal(body.expirationNoticeDays, 30);
+      assert.deepEqual(body.expirationNoticeDaysList, [30]);
+    } finally {
+      await close();
+    }
+  });
+
+  it("PUT /settings accepts expirationNoticeDaysList and lets it win over expirationNoticeDays", async () => {
+    const db = createInMemoryDatabase();
+    migrate(db);
+    const settings = new SqliteNotificationSettingsRepository(db);
+    const { port, close } = await startApp(makeDeps({ settings }));
+    try {
+      const only = await putJson(port, "/settings", { expirationNoticeDaysList: [10, 45] });
+      assert.equal(only.status, 200);
+      assert.equal(only.body.expirationNoticeDays, 45);
+      assert.deepEqual(only.body.expirationNoticeDaysList, [45, 10]);
+
+      const both = await putJson(port, "/settings", { expirationNoticeDays: 99, expirationNoticeDaysList: [20, 5] });
+      assert.equal(both.status, 200);
+      assert.equal(both.body.expirationNoticeDays, 20);
+      assert.deepEqual(both.body.expirationNoticeDaysList, [20, 5]);
+
+      const bad = await putJson(port, "/settings", { expirationNoticeDaysList: 30 });
+      assert.equal(bad.status, 400);
+    } finally {
+      await close();
+    }
+  });
+});
+
+describe("GET /calendar.ics", () => {
+  function seed() {
+    const db = createInMemoryDatabase();
+    migrate(db);
+    const watches = new SqliteDomainWatchRepository(db);
+    const settings = new SqliteNotificationSettingsRepository(db);
+    const releaseProcesses = new SqliteReleaseProcessRepository(db);
+    const process = releaseProcesses.create({
+      sourceReference: "ref-1",
+      startAt: null,
+      endAt: null,
+      candidatureWindowEndAt: null,
+      rawJson: null,
+      candidatureWindowStartAt: "2026-10-01T00:00:00.000Z",
+      publicationAt: "2026-10-20T00:00:00.000Z",
+      status: "CANDIDATURE_OPEN",
+      source: "registro.br",
+      collectedAt: FIXED_NOW,
+    });
+    const base = { userId: null, status: "REGISTERED", priority: "HIGH", nextCheckAt: FIXED_NOW } as const;
+    const a = watches.create({ ...base, domain: "a.com.br", expirationAt: "2026-09-10T00:00:00.000Z", releaseProcessId: process.id });
+    const b = watches.create({ ...base, domain: "b.com.br", expirationAt: "2026-11-10T00:00:00.000Z" });
+    const gone = watches.create({ ...base, domain: "removido.com.br", expirationAt: "2026-12-10T00:00:00.000Z" });
+    watches.delete(gone.id);
+    return { watches, settings, releaseProcesses, a, b };
+  }
+
+  it("serves text/calendar with active domains and alarms from settings", async () => {
+    const { watches, settings, releaseProcesses, a, b } = seed();
+    settings.update({ expirationNoticeDays: [14] });
+    const { port, close } = await startApp(makeDeps({ watches, settings, releaseProcesses }));
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/calendar.ics`);
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get("content-type"), "text/calendar; charset=utf-8");
+      const body = await res.text();
+      assert.ok(body.startsWith("BEGIN:VCALENDAR\r\n"));
+      assert.match(body, new RegExp(`UID:${a.id}-expiracao@domainhunter`));
+      assert.match(body, new RegExp(`UID:${b.id}-expiracao@domainhunter`));
+      assert.match(body, new RegExp(`UID:${a.id}-liberacao-publicacao@domainhunter`));
+      assert.match(body, /TRIGGER:-P14D/);
+      assert.equal(body.includes("removido.com.br"), false);
+    } finally {
+      await close();
+    }
+  });
+
+  it("?domain=<id> limits to one domain and 404s for unknown ids", async () => {
+    const { watches, settings, releaseProcesses, a, b } = seed();
+    const { port, close } = await startApp(makeDeps({ watches, settings, releaseProcesses }));
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/calendar.ics?domain=${a.id}`);
+      assert.equal(res.status, 200);
+      const body = await res.text();
+      assert.match(body, /a\.com\.br/);
+      assert.equal(body.includes(b.id), false);
+      const missing = await fetch(`http://127.0.0.1:${port}/calendar.ics?domain=nope`);
+      assert.equal(missing.status, 404);
     } finally {
       await close();
     }

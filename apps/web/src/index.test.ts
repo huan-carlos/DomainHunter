@@ -2,8 +2,8 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer, type Server } from "node:http";
+import { ApiError, type DomainApiClient } from "./api.ts";
 import type {
-  DomainApiClient,
   DomainEventDto,
   DomainWatchDto,
   RegisterDomainOutcome,
@@ -36,6 +36,8 @@ function makeWatch(overrides: Partial<DomainWatchDto> = {}): DomainWatchDto {
     availableSince: null,
     checkFailureCount: 0,
     clientVersions: null,
+    tags: [],
+    notes: null,
     ...overrides,
   };
 }
@@ -57,8 +59,25 @@ function makeEvent(overrides: Partial<DomainEventDto> = {}): DomainEventDto {
 
 function makeApi(overrides: Partial<DomainApiClient> = {}): DomainApiClient {
   return {
+    async getStats() {
+      return {
+        generatedAt: FIXED_NOW,
+        totals: { domains: 1, active: 1, paused: 0, available: 0 },
+        byStatus: { REGISTERED: 1 },
+        byPhase: { A: 1, B: 0, C: 0, D: 0, E: 0 },
+        byPriority: { CRITICAL: 0, HIGH: 1, MEDIUM: 0, LOW: 0 },
+        byTag: [],
+        upcomingExpirations: [],
+        upcomingReleases: [],
+        expirationTimeline: [],
+        recentActivity: [],
+      };
+    },
     async listDomains() {
       return { domains: [makeWatch()] };
+    },
+    async listTags() {
+      return [];
     },
     async getDomain(id: string) {
       if (id === "missing")
@@ -82,6 +101,7 @@ function makeApi(overrides: Partial<DomainApiClient> = {}): DomainApiClient {
     },
     async requestCheck() {},
     async setMonitoringState() {},
+    async updateDomainDetails() {},
     async deleteDomain() {},
     async listNotifications() {
       return { notifications: [] };
@@ -92,16 +112,62 @@ function makeApi(overrides: Partial<DomainApiClient> = {}): DomainApiClient {
     async clearNotifications() {
       return { cleared: 0 };
     },
+    async getNotificationPreferences() {
+      return makeMatrix();
+    },
+    async saveNotificationPreferences() {
+      return makeMatrix();
+    },
+    async getDomainNotificationPreferences() {
+      return makeMatrix();
+    },
+    async saveDomainNotificationPreferences() {
+      return makeMatrix();
+    },
+    async resetDomainNotificationPreferences() {
+      return makeMatrix();
+    },
+    async bulkSetNotificationPreference(input) {
+      return { applied: input.domainIds.length, unknown: [] };
+    },
     async getSettings() {
-      return { notificationEmail: null, expirationNoticeDays: 45 };
+      return { notificationEmail: null, expirationNoticeDays: 90, expirationNoticeDaysList: [90, 30, 7, 2] };
+    },
+    async getCalendar(domainId?: string) {
+      return `BEGIN:VCALENDAR\r\nX-TEST:${domainId ?? "all"}\r\nEND:VCALENDAR\r\n`;
+    },
+    async importDomains(body) {
+      const lines = body.split("\n").slice(1).filter((l) => l.trim() !== "");
+      return {
+        results: lines.map((l, i) => ({
+          domain: l.replace(/"/g, ""),
+          status: "created" as const,
+          id: `id-${i}`,
+          line: i + 2,
+        })),
+      };
+    },
+    async exportDomains(format) {
+      return format === "csv" ? "domain\r\nx.com.br\r\n" : "[]";
     },
     async saveSettings(patch) {
       return {
         notificationEmail: patch.notificationEmail ?? null,
-        expirationNoticeDays: patch.expirationNoticeDays ?? 45,
+        expirationNoticeDays: Math.max(...(patch.expirationNoticeDaysList ?? [90, 30, 7, 2])),
+        expirationNoticeDaysList: patch.expirationNoticeDaysList ?? [90, 30, 7, 2],
       };
     },
     ...overrides,
+  };
+}
+
+function makeMatrix(): import("./api.ts").PreferenceMatrixDto {
+  return {
+    channels: ["dashboard", "email"],
+    preferences: [
+      { eventType: "DOMAIN_AVAILABLE", channel: "dashboard", enabled: true, inherited: true },
+      { eventType: "DOMAIN_AVAILABLE", channel: "email", enabled: true, inherited: true },
+    ],
   };
 }
 
@@ -130,8 +196,9 @@ function notificationDto(
 
 async function startApp(
   api: DomainApiClient,
+  extra: { authPassword?: string } = {},
 ): Promise<{ server: Server; port: number; close: () => Promise<void> }> {
-  const app = createWebApp({ api, actionBase: "" });
+  const app = createWebApp({ api, actionBase: "", ...extra });
   const server = createServer(app.handle);
   server.listen(0);
   await once(server, "listening");
@@ -180,12 +247,13 @@ async function postForm(
 }
 
 describe("web app routes", () => {
-  it("GET / redirects to /domains", async () => {
+  it("GET / renders the statistics dashboard", async () => {
     const { port, close } = await startApp(makeApi());
     try {
-      const { status, location } = await get(port, "/");
-      assert.equal(status, 303);
-      assert.equal(location, "/domains");
+      const { status, body } = await get(port, "/");
+      assert.equal(status, 200);
+      assert.match(body, /stats-totals/);
+      assert.match(body, /href="\/domains"[^>]*>Domínios/);
     } finally {
       await close();
     }
@@ -434,6 +502,105 @@ describe("web app routes", () => {
     }
   });
 
+  it("POST /domains/:id/details sends parsed tags and notes to the API", async () => {
+    const calls: Array<{ id: string; patch: unknown }> = [];
+    const api = makeApi({
+      updateDomainDetails: async (id, patch) => {
+        calls.push({ id, patch });
+      },
+    });
+    const { port, close } = await startApp(api);
+    try {
+      const { status, location } = await postForm(port, "/domains/watch-1/details", {
+        tags: "Cliente, vip;  ",
+        notes: "<script>x</script>",
+      });
+      assert.equal(status, 303);
+      assert.match(location ?? "", /notice=details-saved/);
+      assert.deepEqual(calls, [
+        { id: "watch-1", patch: { tags: ["Cliente", "vip"], notes: "<script>x</script>" } },
+      ]);
+    } finally {
+      await close();
+    }
+  });
+
+  it("POST /domains/:id/details re-renders the page escaped when the API rejects with 400", async () => {
+    const api = makeApi({
+      getDomain: async (id) => makeWatch({ id, notes: "<script>alert(1)</script>", tags: ["<b>x</b>"] }),
+      updateDomainDetails: async () => {
+        throw new ApiError(400, "tag inválida: <script>", "invalid_tags_or_notes");
+      },
+    });
+    const { port, close } = await startApp(api);
+    try {
+      const { status, body } = await postForm(port, "/domains/watch-1/details", { tags: "a b", notes: "" });
+      assert.equal(status, 400);
+      assert.match(body, /tag inválida: &lt;script&gt;/);
+      assert.doesNotMatch(body, /<script>alert\(1\)/);
+      assert.doesNotMatch(body, /<b>x<\/b>/);
+    } finally {
+      await close();
+    }
+  });
+
+  it("GET /domains forwards the filters to the API instead of filtering in memory", async () => {
+    const calls: unknown[] = [];
+    const api = makeApi({
+      listDomains: async (query) => {
+        calls.push(query);
+        return { domains: [makeWatch({ id: "1", domain: "a.com.br", tags: ["x", "y"], notes: "<script>n</script>" })] };
+      },
+      listTags: async () => ["x", "y", "<i>z</i>"],
+      getStats: async () => ({ ...(await makeApi().getStats()), totals: { domains: 7, active: 7, paused: 0, available: 0 } }),
+    });
+    const { port, close } = await startApp(api);
+    try {
+      const res = await fetch(
+        `http://127.0.0.1:${port}/domains?tag=x&tag=y&q=script&status=release&priority=HIGH&sort=expiration&dir=desc`,
+      );
+      const html = await res.text();
+      assert.deepEqual(calls, [
+        {
+          q: "script",
+          tags: ["x", "y"],
+          status: ["RELEASE_PENDING", "RELEASE_PROCESS"],
+          priority: "HIGH",
+          sort: "expiration_at",
+          order: "desc",
+        },
+      ]);
+      assert.match(html, /a\.com\.br/);
+      assert.match(html, /1 de 7 domínio\(s\) monitorados/);
+      assert.match(html, /name="tag" value="x" checked="checked"/);
+      assert.match(html, /name="tag" value="y" checked="checked"/);
+      assert.match(html, /value="&lt;i&gt;z&lt;\/i&gt;" \/>/);
+      assert.doesNotMatch(html, /<script>n/);
+      assert.doesNotMatch(html, /<i>z<\/i>/);
+    } finally {
+      await close();
+    }
+  });
+
+  it("GET /domains still renders when the tag list or the total are unavailable", async () => {
+    const api = makeApi({
+      listTags: async () => {
+        throw new Error("down");
+      },
+      getStats: async () => {
+        throw new Error("down");
+      },
+    });
+    const { port, close } = await startApp(api);
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/domains?tag=x`);
+      assert.equal(res.status, 200);
+      assert.match(await res.text(), /1 de 1 domínio/);
+    } finally {
+      await close();
+    }
+  });
+
   it("POST /domains/:id/delete redirects to the list after removing", async () => {
     let deleted = "";
     const api = makeApi({
@@ -572,6 +739,7 @@ describe("settings routes (RF-021, LEX-28)", () => {
       getSettings: async () => ({
         notificationEmail: "alertas@domainhunter.local",
         expirationNoticeDays: 30,
+        expirationNoticeDaysList: [30, 7],
       }),
     });
     const { port, close } = await startApp(api);
@@ -579,7 +747,7 @@ describe("settings routes (RF-021, LEX-28)", () => {
       const { status, body } = await get(port, "/settings");
       assert.equal(status, 200);
       assert.match(body, /alertas@domainhunter\.local/);
-      assert.match(body, /value="30"/);
+      assert.match(body, /value="30, 7"/);
       assert.match(body, /settings-form/);
     } finally {
       await close();
@@ -589,19 +757,20 @@ describe("settings routes (RF-021, LEX-28)", () => {
   it("POST /settings saves and redirects", async () => {
     const saved: {
       notificationEmail?: string | null;
-      expirationNoticeDays?: number;
+      expirationNoticeDaysList?: number[];
     } = {};
     const api = makeApi({
       saveSettings: async (patch: {
         notificationEmail?: string | null;
-        expirationNoticeDays?: number;
+        expirationNoticeDaysList?: number[];
       }) => {
         saved.notificationEmail = patch.notificationEmail ?? null;
-        if (patch.expirationNoticeDays !== undefined)
-          saved.expirationNoticeDays = patch.expirationNoticeDays;
+        if (patch.expirationNoticeDaysList !== undefined)
+          saved.expirationNoticeDaysList = patch.expirationNoticeDaysList;
         return {
           notificationEmail: saved.notificationEmail,
-          expirationNoticeDays: patch.expirationNoticeDays ?? 45,
+          expirationNoticeDays: Math.max(...(patch.expirationNoticeDaysList ?? [90, 30, 7, 2])),
+        expirationNoticeDaysList: patch.expirationNoticeDaysList ?? [90, 30, 7, 2],
         };
       },
     });
@@ -609,11 +778,11 @@ describe("settings routes (RF-021, LEX-28)", () => {
     try {
       const { status, location } = await postForm(port, "/settings", {
         notificationEmail: "alertas@domainhunter.local",
-        expirationNoticeDays: "30",
+        expirationNoticeDays: "7, 30 ,90",
       });
       assert.equal(status, 303);
       assert.equal(saved.notificationEmail, "alertas@domainhunter.local");
-      assert.equal(saved.expirationNoticeDays, 30);
+      assert.deepEqual(saved.expirationNoticeDaysList, [90, 30, 7]);
       assert.match(location ?? "", /notice=saved/);
     } finally {
       await close();
@@ -629,6 +798,10 @@ describe("settings routes (RF-021, LEX-28)", () => {
       });
       assert.equal(status, 400);
       assert.match(body, /settings-error/);
+      for (const bad of ["", "7, 7", "abc", "1,2,3,4,5,6,7,8,9,10,11"]) {
+        const r = await postForm(port, "/settings", { notificationEmail: "", expirationNoticeDays: bad });
+        assert.equal(r.status, 400, bad);
+      }
     } finally {
       await close();
     }
@@ -751,7 +924,7 @@ describe("auth (password gate)", () => {
     try {
       const login = await request(port, "/login", loginForm("s3cr3t"));
       assert.equal(login.status, 303);
-      assert.equal(login.location, "/domains");
+      assert.equal(login.location, "/");
       const cookie = login.setCookie;
       assert.ok(cookie != null);
       assert.ok(cookie.startsWith("domainhunter_session="));
@@ -763,6 +936,25 @@ describe("auth (password gate)", () => {
       });
       assert.equal(status, 200);
       assert.match(body, /domainhunter\.com\.br/);
+    } finally {
+      await close();
+    }
+  });
+
+  it("GET /calendar.ics requires a session and serves text/calendar when authenticated", async () => {
+    const { port, close } = await startAuthApp("s3cr3t");
+    try {
+      const anon = await request(port, "/calendar.ics");
+      assert.equal(anon.status, 303);
+      assert.equal(anon.location, "/login?next=%2Fcalendar.ics");
+      const login = await request(port, "/login", loginForm("s3cr3t"));
+      const cookie = (login.setCookie ?? "").split(";")[0] ?? "";
+      const res = await fetch(`http://127.0.0.1:${port}/calendar.ics?domain=watch-1`, {
+        headers: { cookie },
+      });
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get("content-type"), "text/calendar; charset=utf-8");
+      assert.match(await res.text(), /X-TEST:watch-1/);
     } finally {
       await close();
     }
@@ -820,6 +1012,250 @@ describe("auth (password gate)", () => {
     } finally {
       if (previous != null) process.env.DOMAINHUNTER_PASSWORD = previous;
       else delete process.env.DOMAINHUNTER_PASSWORD;
+    }
+  });
+});
+
+describe("calendar export route", () => {
+  it("GET /calendar.ics proxies the API calendar", async () => {
+    const { port, close } = await startApp(makeApi());
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/calendar.ics`);
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get("content-type"), "text/calendar; charset=utf-8");
+      assert.match(await res.text(), /X-TEST:all/);
+    } finally {
+      await close();
+    }
+  });
+
+  it("returns 502 when the API fails", async () => {
+    const { port, close } = await startApp(
+      makeApi({
+        async getCalendar() {
+          throw new Error("down");
+        },
+      }),
+    );
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/calendar.ics`);
+      assert.equal(res.status, 502);
+    } finally {
+      await close();
+    }
+  });
+});
+
+describe("import/export routes", () => {
+  it("GET /domains/import renders the page and requires a session", async () => {
+    const { port, close } = await startApp(makeApi(), { authPassword: "s3" });
+    try {
+      const anon = await fetch(`http://127.0.0.1:${port}/domains/import`, { redirect: "manual" });
+      assert.equal(anon.status, 303);
+    } finally {
+      await close();
+    }
+    const open = await startApp(makeApi());
+    try {
+      const res = await fetch(`http://127.0.0.1:${open.port}/domains/import`);
+      assert.equal(res.status, 200);
+      assert.match(await res.text(), /data-testid="import-form"/);
+    } finally {
+      await open.close();
+    }
+  });
+
+  it("POST /domains/import converts a pasted list to CSV and shows the report", async () => {
+    let received = "";
+    const { port, close } = await startApp(
+      makeApi({
+        async importDomains(body, type) {
+          received = `${type}|${body}`;
+          return { results: [{ domain: "a.com.br", status: "created", id: "1", line: 2 }, { domain: "zz", status: "invalid", error: "ruim", line: 3 }] };
+        },
+      }),
+    );
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/domains/import`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ list: "a.com.br\nzz\n" }),
+      });
+      assert.equal(res.status, 200);
+      const html = await res.text();
+      assert.equal(received, 'text/csv|domain\n"a.com.br"\n"zz"\n');
+      assert.match(html, /data-testid="import-report"/);
+      assert.match(html, /ruim/);
+    } finally {
+      await close();
+    }
+  });
+
+  it("POST /domains/import rejects an empty list and surfaces API errors", async () => {
+    const { port, close } = await startApp(
+      makeApi({
+        async importDomains() {
+          throw new ApiError(400, "CSV precisa do cabeçalho 'domain'", "invalid_import");
+        },
+      }),
+    );
+    try {
+      const post = (list: string) =>
+        fetch(`http://127.0.0.1:${port}/domains/import`, {
+          method: "POST",
+          headers: { "content-type": "application/x-www-form-urlencoded" },
+          body: new URLSearchParams({ list }),
+        });
+      assert.equal((await post("  ")).status, 400);
+      const res = await post("a.com.br");
+      assert.equal(res.status, 400);
+      assert.match(await res.text(), /cabeçalho/);
+    } finally {
+      await close();
+    }
+  });
+
+  it("GET /domains/export proxies csv and json as attachments", async () => {
+    const { port, close } = await startApp(makeApi());
+    try {
+      const csv = await fetch(`http://127.0.0.1:${port}/domains/export`);
+      assert.equal(csv.headers.get("content-type"), "text/csv; charset=utf-8");
+      assert.match(csv.headers.get("content-disposition") ?? "", /attachment; filename="domainhunter-domains\.csv"/);
+      assert.match(await csv.text(), /x\.com\.br/);
+      const json = await fetch(`http://127.0.0.1:${port}/domains/export?format=json`);
+      assert.match(json.headers.get("content-type") ?? "", /application\/json/);
+      assert.equal(await json.text(), "[]");
+    } finally {
+      await close();
+    }
+  });
+});
+
+describe("alert preferences routes", () => {
+  it("GET /notifications/preferences renders the global matrix", async () => {
+    const { port, close } = await startApp(makeApi());
+    try {
+      const { status, body } = await get(port, "/notifications/preferences");
+      assert.equal(status, 200);
+      assert.match(body, /preferences-matrix/);
+      assert.match(body, /Disponível para registro/);
+    } finally {
+      await close();
+    }
+  });
+
+  it("requires authentication", async () => {
+    const { port, close } = await startApp(makeApi(), { authPassword: "s3cret" });
+    try {
+      const { status, location } = await get(port, "/notifications/preferences");
+      assert.equal(status, 303);
+      assert.match(location ?? "", /^\/login/);
+    } finally {
+      await close();
+    }
+  });
+
+  it("POST saves only unchecked cells as disabled rules", async () => {
+    let saved: unknown = null;
+    const { port, close } = await startApp(
+      makeApi({
+        async saveNotificationPreferences(rules) {
+          saved = rules;
+          return makeMatrix();
+        },
+      }),
+    );
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/notifications/preferences`, {
+        method: "POST",
+        redirect: "manual",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: "pref=DOMAIN_AVAILABLE%7Cdashboard",
+      });
+      assert.equal(res.status, 303);
+      assert.deepEqual(saved, [{ eventType: "DOMAIN_AVAILABLE", channel: "email", enabled: false }]);
+    } finally {
+      await close();
+    }
+  });
+
+  it("domain page shows its preferences card; POST saves overrides; reset restores", async () => {
+    const calls: string[] = [];
+    const { port, close } = await startApp(
+      makeApi({
+        async saveDomainNotificationPreferences(id, rules) {
+          calls.push(`save:${id}:${JSON.stringify(rules)}`);
+          return makeMatrix();
+        },
+        async resetDomainNotificationPreferences(id) {
+          calls.push(`reset:${id}`);
+          return makeMatrix();
+        },
+      }),
+    );
+    try {
+      const page = await get(port, "/domains/watch-1");
+      assert.match(page.body, /domain-preferences/);
+      assert.match(page.body, /herdado do padrão/);
+
+      const save = await fetch(`http://127.0.0.1:${port}/domains/watch-1/notification-preferences`, {
+        method: "POST",
+        redirect: "manual",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: "pref=DOMAIN_AVAILABLE%7Cdashboard&inherited=DOMAIN_AVAILABLE%7Cdashboard&inherited=DOMAIN_AVAILABLE%7Cemail",
+      });
+      assert.equal(save.status, 303);
+      assert.match(save.headers.get("location") ?? "", /notice=preferences-saved/);
+      assert.equal(calls[0], 'save:watch-1:[{"eventType":"DOMAIN_AVAILABLE","channel":"email","enabled":false}]');
+
+      const reset = await postForm(port, "/domains/watch-1/notification-preferences/reset");
+      assert.equal(reset.status, 303);
+      assert.equal(calls[1], "reset:watch-1");
+    } finally {
+      await close();
+    }
+  });
+
+  it("list page offers bulk selection and POST /notifications/preferences/bulk applies the rule", async () => {
+    let received: unknown = null;
+    const { port, close } = await startApp(
+      makeApi({
+        async bulkSetNotificationPreference(input) {
+          received = input;
+          return { applied: input.domainIds.length, unknown: [] };
+        },
+      }),
+    );
+    try {
+      const list = await get(port, "/domains");
+      assert.match(list.body, /bulk-alert-bar/);
+      assert.match(list.body, /name="domainId" value="watch-1"/);
+
+      const res = await fetch(`http://127.0.0.1:${port}/notifications/preferences/bulk`, {
+        method: "POST",
+        redirect: "manual",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: "domainId=a&domainId=b&eventType=DOMAIN_RENEWED&channel=email&enabled=false",
+      });
+      assert.equal(res.status, 303);
+      assert.equal(res.headers.get("location"), "/domains?notice=alerts-set&applied=2");
+      assert.deepEqual(received, { domainIds: ["a", "b"], eventType: "DOMAIN_RENEWED", channel: "email", enabled: false });
+
+      const follow = await get(port, "/domains?notice=alerts-set&applied=2");
+      assert.match(follow.body, /Alerta definido para 2 domínio\(s\)\./);
+    } finally {
+      await close();
+    }
+  });
+
+  it("bulk POST without selection returns 400 with a message", async () => {
+    const { port, close } = await startApp(makeApi());
+    try {
+      const res = await postForm(port, "/notifications/preferences/bulk", { eventType: "DOMAIN_RENEWED", channel: "email", enabled: "true" });
+      assert.equal(res.status, 400);
+      assert.match(res.body, /Selecione ao menos um domínio/);
+    } finally {
+      await close();
     }
   });
 });
