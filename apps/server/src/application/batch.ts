@@ -16,6 +16,8 @@ export const MAX_BATCH_SIZE = 200;
 export interface BatchItemInput {
   domain: string;
   priority?: WatchPriority;
+  /** Whether `priority` is pinned by the user; omitted means "manual iff priority is given". */
+  priorityManual?: boolean;
   monitoringState?: "ACTIVE" | "PAUSED";
   tags?: string[];
   notes?: string;
@@ -82,6 +84,7 @@ export async function registerBatch(
       const base = item.line != null ? { line: item.line } : {};
       const options: RegisterOptions = {
         ...(item.priority != null ? { priority: item.priority } : {}),
+        ...(item.priorityManual != null ? { priorityManual: item.priorityManual } : {}),
         ...(item.monitoringState != null ? { monitoringState: item.monitoringState } : {}),
         ...(item.tags != null ? { tags: item.tags } : {}),
         ...(item.notes != null ? { notes: item.notes } : {}),

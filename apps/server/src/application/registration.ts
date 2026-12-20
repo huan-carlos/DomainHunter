@@ -86,6 +86,8 @@ export function normalizeDomain(input: string): string {
 export interface RegisterOptions {
   /** Initial priority (default LOW). */
   priority?: WatchPriority;
+  /** Pin the priority against recalculation (default: manual iff `priority` is given). */
+  priorityManual?: boolean;
   /** Initial monitoring state (default ACTIVE). */
   monitoringState?: "ACTIVE" | "PAUSED";
   /** Normalized tags and notes, applied by the caller that owns the tag store. */
@@ -118,7 +120,7 @@ export async function registerDomain(
     userId: null,
     status: "UNKNOWN" as const,
     priority: options.priority ?? "LOW",
-    ...(options.priority != null ? { priorityManual: true } : {}),
+    ...((options.priorityManual ?? options.priority != null) ? { priorityManual: true } : {}),
     monitoringState: options.monitoringState ?? "ACTIVE",
     nextCheckAt: createdAt,
     phase: "A" as const,

@@ -176,7 +176,7 @@ describe("import/export of tags and notes", () => {
       csv = await (await fetch(`${base}/domains/export`)).text();
       json = await (await fetch(`${base}/domains/export?format=json`)).text();
       const row = parseCsv(csv).rows.find((r) => r.cells[0] === "a.com.br")!;
-      assert.equal(row.cells[9], "-lead;vip".replace("-lead", "'-lead"));
+      assert.equal(row.cells[10], "-lead;vip".replace("-lead", "'-lead"));
       const rows = JSON.parse(json) as any[];
       assert.equal(rows.find((r) => r.domain === "a.com.br").tags, "-lead;vip");
     });

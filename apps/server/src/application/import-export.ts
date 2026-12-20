@@ -13,6 +13,7 @@ export const EXPORT_COLUMNS = [
   "domain",
   "status",
   "priority",
+  "priority_manual",
   "monitoring_state",
   "phase",
   "expiration_at",
@@ -25,7 +26,7 @@ export const EXPORT_COLUMNS = [
 
 export class ImportFormatError extends Error {}
 
-type Fields = { priority?: unknown; monitoringState?: unknown; tags?: unknown; notes?: unknown };
+type Fields = { priority?: unknown; priorityManual?: unknown; monitoringState?: unknown; tags?: unknown; notes?: unknown };
 
 /** Tags arrive as `a;b;c` text or as a JSON array. */
 function parseTagsField(value: unknown, undo: (v: string) => string): string[] | undefined {
@@ -39,6 +40,15 @@ function parseTagsField(value: unknown, undo: (v: string) => string): string[] |
 }
 
 /** `csv` cells carry the export's formula guard; JSON values are raw. */
+function parseBoolean(value: unknown): boolean | undefined {
+  if (typeof value === "boolean") return value;
+  if (typeof value !== "string") return undefined;
+  const v = value.trim().toLowerCase();
+  if (v === "true" || v === "1" || v === "yes" || v === "sim") return true;
+  if (v === "false" || v === "0" || v === "no" || v === "não" || v === "nao" || v === "") return false;
+  return undefined;
+}
+
 function applyFields(item: BatchItemInput, fields: Fields, source: "csv" | "json"): BatchItemInput {
   const undo = source === "csv" ? unguard : (v: string) => v;
   const priority = typeof fields.priority === "string" ? fields.priority.trim().toUpperCase() : "";
@@ -66,6 +76,11 @@ function applyFields(item: BatchItemInput, fields: Fields, source: "csv" | "json
     }
     item.priority = priority as (typeof PRIORITIES)[number];
   }
+  // The export writes the computed priority of every domain, so a priority is
+  // pinned only when the file says so (`priority_manual`) or, for files
+  // without that column, when it is explicitly given.
+  const manual = parseBoolean(fields.priorityManual);
+  if (manual != null) item.priorityManual = manual;
   if (state !== "") {
     if (!(STATES as readonly string[]).includes(state)) {
       return { ...item, error: `monitoring_state inválido: ${state} (use ${STATES.join(", ")})` };
@@ -80,6 +95,7 @@ export function parseImportCsv(text: string): BatchItemInput[] {
   const domainCol = header.indexOf("domain");
   if (domainCol < 0) throw new ImportFormatError("CSV precisa do cabeçalho 'domain'");
   const priorityCol = header.indexOf("priority");
+  const manualCol = header.indexOf("priority_manual");
   const stateCol = header.indexOf("monitoring_state");
   const tagsCol = header.indexOf("tags");
   const notesCol = header.indexOf("notes");
@@ -88,6 +104,7 @@ export function parseImportCsv(text: string): BatchItemInput[] {
       { domain: (row.cells[domainCol] ?? "").trim(), line: row.line },
       {
         priority: priorityCol >= 0 ? (row.cells[priorityCol] ?? "") : undefined,
+        priorityManual: manualCol >= 0 ? (row.cells[manualCol] ?? "") : undefined,
         monitoringState: stateCol >= 0 ? (row.cells[stateCol] ?? "") : undefined,
         tags: tagsCol >= 0 ? (row.cells[tagsCol] ?? "") : undefined,
         notes: notesCol >= 0 ? (row.cells[notesCol] ?? "") : undefined,
@@ -110,6 +127,7 @@ export function parseImportJson(value: unknown): BatchItemInput[] {
         { domain },
         {
           priority: o.priority,
+          priorityManual: o.priority_manual ?? o.priorityManual,
           monitoringState: o.monitoring_state ?? o.monitoringState,
           tags: typeof o.tags === "string" ? o.tags.split(";").filter((t) => t.trim() !== "") : o.tags,
           notes: o.notes,
@@ -128,6 +146,7 @@ function exportRecord(w: DomainWatch, tags: TagsByWatch): Record<(typeof EXPORT_
     domain: w.domain,
     status: w.status,
     priority: w.priority,
+    priority_manual: w.priorityManual ? "true" : "false",
     monitoring_state: w.monitoringState,
     phase: w.phase,
     expiration_at: w.expirationAt,

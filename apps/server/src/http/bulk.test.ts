@@ -189,13 +189,13 @@ describe("GET /domains/export", () => {
       const text = await res.text();
       const parsed = parseCsv(text);
       assert.deepEqual(parsed.header, [
-        "domain", "status", "priority", "monitoring_state", "phase",
+        "domain", "status", "priority", "priority_manual", "monitoring_state", "phase",
         "expiration_at", "current_holder", "next_check_at", "created_at", "tags", "notes",
       ]);
       assert.equal(parsed.rows.length, 2);
       assert.equal(text.includes("gone.com.br"), false);
       const b = parsed.rows.find((r) => r.cells[0] === "b.com.br")!;
-      assert.equal(b.cells[6], "'=cmd|' /C calc'!A0, Ltda");
+      assert.equal(b.cells[7], "'=cmd|' /C calc'!A0, Ltda");
     });
   });
 
