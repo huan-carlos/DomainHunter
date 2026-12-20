@@ -8,7 +8,7 @@
  */
 import type { DomainWatchDto } from "./api.ts";
 import type { DashboardFilters, SortKey } from "./domains.ts";
-import { DEFAULT_FILTERS, applyFilters, sortDomains } from "./domains.ts";
+import { DEFAULT_FILTERS, sortDomains } from "./domains.ts";
 import { PRIORITY_LABELS, STATUS_LABELS } from "./labels.ts";
 import { STATUS_FILTERS, PRIORITY_FILTERS } from "./labels.ts";
 import { renderBulkAlertBar } from "./preferences-page.ts";
@@ -30,6 +30,10 @@ export interface ListPageProps {
   error?: string | null;
   /** Active filters (from query params); defaults to all. */
   filters?: DashboardFilters;
+  /** Total of monitored domains before filters (defaults to `domains.length`). */
+  total?: number;
+  /** Every tag in use, for the tag filter (defaults to the tags of `domains`). */
+  allTags?: string[];
   /** Active alert channels; when present the list is selectable for bulk "Definir alerta". */
   alertChannels?: string[];
 }
@@ -89,18 +93,16 @@ function renderFilterBar(
   actionBase: string,
   allTags: string[],
 ): string {
-  const activeTag = filters.tags[0] ?? "";
-  const tagOptions = [
-    `<option value=""${selectedOption(activeTag, "")}>Todas</option>`,
-    ...allTags.map(
-      (tag) => `<option value="${escapeHtml(tag)}"${selectedOption(activeTag, tag)}>${escapeHtml(tag)}</option>`,
-    ),
-  ].join("");
-  // Extra required tags (beyond the first) survive a form submit as hidden fields.
-  const extraTags = filters.tags
-    .slice(1)
-    .map((tag) => `<input type="hidden" name="tag" value="${escapeHtml(tag)}" />`)
-    .join("");
+  const tagNames = [...new Set([...allTags, ...filters.tags])].sort();
+  const tagBoxes =
+    tagNames.length === 0
+      ? '<span class="filter__empty">Nenhuma tag cadastrada</span>'
+      : tagNames
+          .map((tag) => {
+            const checked = filters.tags.includes(tag) ? ' checked="checked"' : "";
+            return `<label class="tag-option"><input type="checkbox" name="tag" value="${escapeHtml(tag)}"${checked} /> <span>${escapeHtml(tag)}</span></label>`;
+          })
+          .join("\n        ");
   const statusOptions = STATUS_FILTERS.map(
     (option) =>
       `<option value="${option.key}"${selectedOption(filters.status, option.key)}>${escapeHtml(option.label)}</option>`,
@@ -123,11 +125,12 @@ function renderFilterBar(
       <span class="filter__label">Prioridade</span>
       <select name="priority" data-testid="filter-priority">${priorityOptions}</select>
     </label>
-    <label class="filter">
-      <span class="filter__label">Tag</span>
-      <select name="tag" data-testid="filter-tag">${tagOptions}</select>
-    </label>
-    ${extraTags}
+    <fieldset class="filter filter--tags" data-testid="filter-tag">
+      <legend class="filter__label">Tags</legend>
+      <div class="tag-options">
+        ${tagBoxes}
+      </div>
+    </fieldset>
     <input type="hidden" name="sort" value="${filters.sort.key}" />
     <input type="hidden" name="dir" value="${filters.sort.dir}" />
     <button type="submit" class="button" data-testid="filter-apply">Aplicar</button>
@@ -217,7 +220,11 @@ export function renderListPage(props: ListPageProps): string {
   const error = props.error ?? null;
   const noticeText = notice === "deleted" ? "Monitoramento encerrado." : notice;
   const filters = props.filters ?? DEFAULT_FILTERS;
-  const filtered = sortDomains(applyFilters(domains, filters), filters.sort);
+  // The API already filtered and ordered the rows; only the "Estado" column
+  // is ordered here, by its Portuguese label (the API orders by raw status).
+  const filtered = filters.sort.key === "status" ? sortDomains(domains, filters.sort) : domains;
+  const total = props.total ?? domains.length;
+  const allTags = props.allTags ?? [...new Set(domains.flatMap((d) => d.tags))];
 
   const notices =
     (noticeText != null
@@ -239,8 +246,8 @@ export function renderListPage(props: ListPageProps): string {
     <a class="button button--ghost" data-testid="export-csv" href="${escapeHtml(actionBase)}/domains/export?format=csv">Exportar CSV</a>
     <a class="button button--ghost" data-testid="export-json" href="${escapeHtml(actionBase)}/domains/export?format=json">Exportar JSON</a>
   </p>
-  ${renderFilterBar(filters, actionBase, [...new Set(domains.flatMap((d) => d.tags))].sort())}
-  <p class="summary" data-testid="summary">${filtered.length} de ${domains.length} domínio(s) monitorados</p>
+  ${renderFilterBar(filters, actionBase, allTags)}
+  <p class="summary" data-testid="summary">${filtered.length} de ${total} domínio(s) monitorados</p>
   ${renderTableSection(filtered, actionBase, filters, props.alertChannels)}`;
 
   return pageShell({

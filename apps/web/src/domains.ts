@@ -1,4 +1,4 @@
-import type { DomainWatchDto } from "./api.ts";
+import type { DomainListQuery, DomainWatchDto } from "./api.ts";
 import type { StatusFilterKey, PriorityFilterKey, WatchStatus } from "./labels.ts";
 import { STATUS_BUCKETS, STATUS_LABELS } from "./labels.ts";
 
@@ -90,24 +90,29 @@ function isPriorityKey(value: string | null): boolean {
   return value === "all" || value === "CRITICAL" || value === "HIGH" || value === "MEDIUM" || value === "LOW";
 }
 
-export function applyFilters(
-  domains: DomainWatchDto[],
-  filters: DashboardFilters,
-): DomainWatchDto[] {
-  const allowedStatuses: ReadonlySet<string> = new Set(STATUS_BUCKETS[filters.status]);
-  const needle = filters.query.toLowerCase();
-  return domains.filter((domain) => {
-    if (filters.priority !== "all" && domain.priority !== filters.priority) return false;
-    if (
-      needle !== "" &&
-      !domain.domain.toLowerCase().includes(needle) &&
-      !(domain.notes ?? "").toLowerCase().includes(needle)
-    ) {
-      return false;
-    }
-    if (!filters.tags.every((tag) => domain.tags.includes(tag))) return false;
-    return allowedStatuses.has(domain.status as WatchStatus);
-  });
+const API_SORT: Record<SortKey, string> = {
+  domain: "domain",
+  status: "status",
+  expiration: "expiration_at",
+  process: "release_at",
+  nextCheck: "next_check_at",
+  priority: "priority",
+};
+
+/**
+ * Translate the dashboard filters (state group, priority, search, tags, sort)
+ * into `GET /domains` parameters, so filtering and ordering happen on the server.
+ */
+export function toListQuery(filters: DashboardFilters): DomainListQuery {
+  const query: DomainListQuery = {
+    sort: API_SORT[filters.sort.key],
+    order: filters.sort.dir,
+  };
+  if (filters.query !== "") query.q = filters.query;
+  if (filters.tags.length > 0) query.tags = [...filters.tags];
+  if (filters.status !== "all") query.status = [...STATUS_BUCKETS[filters.status]];
+  if (filters.priority !== "all") query.priority = filters.priority;
+  return query;
 }
 
 const PRIORITY_RANK: Record<string, number> = {

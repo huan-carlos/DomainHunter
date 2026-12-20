@@ -272,3 +272,51 @@ test("getStats requests GET /stats and returns the payload", async () => {
   assert.equal(requested, "http://api.test/stats");
   assert.equal(stats.totals.domains, 3);
 });
+
+test("listDomains sends the filters as query params (tag repeatable, status group, order)", async () => {
+  let requested = "";
+  const client = createApiClient({
+    baseUrl: "http://api.test",
+    fetchImpl: async (url) => {
+      requested = String(url);
+      return jsonResponse({ domains: [] });
+    },
+  });
+  await client.listDomains({
+    q: "ab c",
+    tags: ["x", "y"],
+    status: ["RELEASE_PENDING", "RELEASE_PROCESS"],
+    priority: "HIGH",
+    sort: "expiration_at",
+    order: "desc",
+  });
+  const url = new URL(requested);
+  assert.equal(url.pathname, "/domains");
+  assert.equal(url.searchParams.get("q"), "ab c");
+  assert.deepEqual(url.searchParams.getAll("tag"), ["x", "y"]);
+  assert.equal(url.searchParams.get("status"), "RELEASE_PENDING,RELEASE_PROCESS");
+  assert.equal(url.searchParams.get("priority"), "HIGH");
+  assert.equal(url.searchParams.get("sort"), "expiration_at");
+  assert.equal(url.searchParams.get("order"), "desc");
+});
+
+test("listDomains without filters requests plain /domains", async () => {
+  let requested = "";
+  const client = createApiClient({
+    baseUrl: "http://api.test",
+    fetchImpl: async (url) => {
+      requested = String(url);
+      return jsonResponse({ domains: [] });
+    },
+  });
+  await client.listDomains();
+  assert.equal(requested, "http://api.test/domains");
+});
+
+test("listTags returns the tag names", async () => {
+  const client = createApiClient({
+    baseUrl: "http://api.test",
+    fetchImpl: async () => jsonResponse({ tags: [{ name: "x", count: 2 }, { name: "y", count: 1 }] }),
+  });
+  assert.deepEqual(await client.listTags(), ["x", "y"]);
+});

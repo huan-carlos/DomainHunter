@@ -25,13 +25,22 @@ const STATUSES: readonly DomainWatchStatus[] = [
 ];
 const PRIORITIES: readonly WatchPriority[] = ["CRITICAL", "HIGH", "MEDIUM", "LOW"];
 const STATES: readonly MonitoringState[] = ["ACTIVE", "PAUSED", "STOPPED"];
-export const SORT_FIELDS = ["domain", "expiration_at", "next_check_at", "created_at"] as const;
+export const SORT_FIELDS = [
+  "domain",
+  "expiration_at",
+  "next_check_at",
+  "created_at",
+  "priority",
+  "release_at",
+  "status",
+] as const;
 type SortField = (typeof SORT_FIELDS)[number];
 
 export interface DomainQuery {
   q?: string;
   tags: string[];
-  status?: DomainWatchStatus;
+  /** Any of these statuses (repeatable / comma-separated `status`). */
+  statuses?: DomainWatchStatus[];
   priority?: WatchPriority;
   monitoringState?: MonitoringState;
   sort?: SortField;
@@ -60,8 +69,14 @@ export function parseDomainQuery(params: URLSearchParams): DomainQuery {
       throw error;
     }
   }
-  const status = oneOf(params.get("status"), STATUSES, "status");
-  if (status) query.status = status;
+  const statuses: DomainWatchStatus[] = [];
+  for (const raw of params.getAll("status")) {
+    for (const part of raw.split(",")) {
+      const status = oneOf(part.trim(), STATUSES, "status");
+      if (status && !statuses.includes(status)) statuses.push(status);
+    }
+  }
+  if (statuses.length > 0) query.statuses = statuses;
   const priority = oneOf(params.get("priority"), PRIORITIES, "priority");
   if (priority) query.priority = priority;
   const state = oneOf(params.get("monitoringState"), STATES, "monitoringState");
@@ -73,7 +88,12 @@ export function parseDomainQuery(params: URLSearchParams): DomainQuery {
   return query;
 }
 
+const PRIORITY_RANK: Record<WatchPriority, string> = { CRITICAL: "0", HIGH: "1", MEDIUM: "2", LOW: "3" };
+
 const SORT_KEY: Record<SortField, (w: DomainWatch) => string | null> = {
+  priority: (w) => PRIORITY_RANK[w.priority],
+  release_at: (w) => w.releaseStartAt ?? w.releaseEndAt,
+  status: (w) => w.status,
   domain: (w) => w.domain,
   expiration_at: (w) => w.expirationAt,
   next_check_at: (w) => w.nextCheckAt,
@@ -87,7 +107,7 @@ export function queryWatches(
 ): DomainWatch[] {
   const needle = query.q?.toLowerCase();
   const result = watches.filter((w) => {
-    if (query.status && w.status !== query.status) return false;
+    if (query.statuses && !query.statuses.includes(w.status)) return false;
     if (query.priority && w.priority !== query.priority) return false;
     if (query.monitoringState && w.monitoringState !== query.monitoringState) return false;
     if (needle && !w.domain.toLowerCase().includes(needle) && !(w.notes ?? "").toLowerCase().includes(needle)) {

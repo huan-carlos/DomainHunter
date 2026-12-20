@@ -40,6 +40,11 @@ const q = (s: string) => parseDomainQuery(new URLSearchParams(s));
 describe("parseDomainQuery", () => {
   it("accepts an empty query", () => assert.deepEqual(q(""), { tags: [] }));
   it("parses repeatable tags, normalizing them", () => assert.deepEqual(q("tag=A&tag=b").tags, ["a", "b"]));
+  it("accepts several statuses, repeated or comma-separated", () => {
+    assert.deepEqual(q("status=RELEASE_PENDING&status=RELEASE_PROCESS").statuses, ["RELEASE_PENDING", "RELEASE_PROCESS"]);
+    assert.deepEqual(q("status=CHECK_FAILED,UNKNOWN").statuses, ["CHECK_FAILED", "UNKNOWN"]);
+    assert.throws(() => q("status=CHECK_FAILED,NOPE"), /status inválido/);
+  });
   it("rejects invalid values with clear messages", () => {
     assert.throws(() => q("status=NOPE"), /status inválido/);
     assert.throws(() => q("priority=urgent"), /priority inválido/);
@@ -78,6 +83,23 @@ describe("queryWatches", () => {
     assert.deepEqual(run("sort=expiration_at"), ["beta.com.br", "alfa.com.br", "gama.com.br"]);
     assert.deepEqual(run("sort=expiration_at&order=desc"), ["alfa.com.br", "beta.com.br", "gama.com.br"]);
     assert.deepEqual(run("sort=domain&order=desc"), ["gama.com.br", "beta.com.br", "alfa.com.br"]);
+  });
+  it("filters by a group of statuses", () => {
+    assert.deepEqual(run("status=AVAILABLE,REGISTERED").sort(), ["alfa.com.br", "beta.com.br", "gama.com.br"]);
+    assert.deepEqual(run("status=AVAILABLE"), ["beta.com.br"]);
+  });
+  it("sorts by priority rank, release start and status", () => {
+    const list = [
+      w({ domain: "a.com.br", priority: "LOW", releaseStartAt: "2026-09-02T00:00:00.000Z", status: "REGISTERED" }),
+      w({ domain: "b.com.br", priority: "CRITICAL", releaseStartAt: null, releaseEndAt: "2026-09-01T00:00:00.000Z", status: "AVAILABLE" }),
+      w({ domain: "c.com.br", priority: "MEDIUM", status: "CHECK_FAILED" }),
+    ];
+    const go = (s: string) => queryWatches(list, new Map(), q(s)).map((i) => i.domain);
+    assert.deepEqual(go("sort=priority"), ["b.com.br", "c.com.br", "a.com.br"]);
+    assert.deepEqual(go("sort=priority&order=desc"), ["a.com.br", "c.com.br", "b.com.br"]);
+    assert.deepEqual(go("sort=release_at"), ["b.com.br", "a.com.br", "c.com.br"]);
+    assert.deepEqual(go("sort=release_at&order=desc"), ["a.com.br", "b.com.br", "c.com.br"]);
+    assert.deepEqual(go("sort=status"), ["b.com.br", "c.com.br", "a.com.br"]);
   });
   it("keeps input order when no sort is given", () => {
     assert.deepEqual(run(""), ["alfa.com.br", "beta.com.br", "gama.com.br"]);

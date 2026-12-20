@@ -149,9 +149,23 @@ export interface StatsDto {
   recentActivity: { date: string; total: number; critical: number; high: number }[];
 }
 
+/** Server-side filters of `GET /domains`. */
+export interface DomainListQuery {
+  q?: string;
+  /** Required tags (AND). */
+  tags?: string[];
+  /** Any of these statuses. */
+  status?: string[];
+  priority?: string;
+  sort?: string;
+  order?: "asc" | "desc";
+}
+
 export interface DomainApiClient {
   getStats(): Promise<StatsDto>;
-  listDomains(): Promise<{ domains: DomainWatchDto[] }>;
+  listDomains(query?: DomainListQuery): Promise<{ domains: DomainWatchDto[] }>;
+  /** Names of every tag in use (`GET /tags`). */
+  listTags(): Promise<string[]>;
   getDomain(id: string): Promise<DomainWatchDto>;
   getTimeline(id: string): Promise<DomainEventDto[]>;
   registerDomain(domain: string): Promise<RegisterDomainOutcome>;
@@ -250,8 +264,20 @@ export function createApiClient(options: ApiClientOptions): DomainApiClient {
     async getStats() {
       return request<StatsDto>(`/stats`);
     },
-    async listDomains() {
-      return request<{ domains: DomainWatchDto[] }>(`/domains`);
+    async listDomains(query) {
+      const params = new URLSearchParams();
+      if (query?.q) params.set("q", query.q);
+      for (const tag of query?.tags ?? []) params.append("tag", tag);
+      if (query?.status && query.status.length > 0) params.set("status", query.status.join(","));
+      if (query?.priority) params.set("priority", query.priority);
+      if (query?.sort) params.set("sort", query.sort);
+      if (query?.order) params.set("order", query.order);
+      const qs = params.toString();
+      return request<{ domains: DomainWatchDto[] }>(qs === "" ? `/domains` : `/domains?${qs}`);
+    },
+    async listTags() {
+      const body = await request<{ tags: { name: string }[] }>(`/tags`);
+      return body.tags.map((t) => t.name);
     },
     async getDomain(id: string) {
       return request<DomainWatchDto>(`/domains/${encodeURIComponent(id)}`);

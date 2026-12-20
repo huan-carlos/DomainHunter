@@ -514,6 +514,11 @@ table.ledger tr.unread td:first-child { border-left: 3px solid var(--accent); pa
   margin-bottom: 1.25rem;
 }
 .filter { display: flex; flex-direction: column; gap: 0.3rem; }
+.filters fieldset.filter { border: 0; padding: 0; margin: 0; min-width: 0; }
+.filters legend.filter__label { padding: 0; margin-bottom: 0.3rem; }
+.tag-options { display: flex; flex-wrap: wrap; gap: 0.25rem 0.9rem; max-width: 420px; }
+.tag-option { display: inline-flex; align-items: center; gap: 0.35rem; font-size: 0.8125rem; }
+.tag-option input:focus-visible { outline: 2px solid var(--ink-2, currentColor); outline-offset: 2px; }
 .filter__label { font-size: 0.625rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.1em; color: var(--ink-3); }
 select, .filters input[type="search"] {
   font-family: var(--font-body);

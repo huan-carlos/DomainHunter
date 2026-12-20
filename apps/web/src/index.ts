@@ -29,7 +29,7 @@ import {
 } from "./auth.ts";
 import { validateBrDomain } from "./br-validation.ts";
 import { renderErrorPage } from "./design-system.ts";
-import { parseFilters } from "./domains.ts";
+import { parseFilters, toListQuery } from "./domains.ts";
 import { renderDomainPage } from "./domain-page.ts";
 import { renderListPage } from "./list-page.ts";
 import { renderImportPage, toImportCsv } from "./import-page.ts";
@@ -346,8 +346,28 @@ export function createWebApp(options: WebAppOptions): WebApp {
         }
 
         if (method === "GET" && path === "/domains") {
-          const { domains } = await options.api.listDomains();
           const filters = parseFilters(url.searchParams);
+          const { domains } = await options.api.listDomains(toListQuery(filters));
+          const filtered =
+            filters.query !== "" ||
+            filters.tags.length > 0 ||
+            filters.status !== "all" ||
+            filters.priority !== "all";
+          // Tag options and the unfiltered total are best-effort: the list still renders without them.
+          let allTags: string[] | undefined;
+          try {
+            allTags = await options.api.listTags();
+          } catch {
+            allTags = undefined;
+          }
+          let total = domains.length;
+          if (filtered) {
+            try {
+              total = Math.max((await options.api.getStats()).totals.domains, domains.length);
+            } catch {
+              total = domains.length;
+            }
+          }
           let alertChannels: string[] | undefined;
           try {
             alertChannels = (await options.api.getNotificationPreferences()).channels;
@@ -364,6 +384,8 @@ export function createWebApp(options: WebAppOptions): WebApp {
             200,
             renderListPage({
               domains,
+              total,
+              ...(allTags != null ? { allTags } : {}),
               actionBase,
               filters,
               notice,

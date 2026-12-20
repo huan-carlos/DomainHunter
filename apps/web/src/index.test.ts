@@ -76,6 +76,9 @@ function makeApi(overrides: Partial<DomainApiClient> = {}): DomainApiClient {
     async listDomains() {
       return { domains: [makeWatch()] };
     },
+    async listTags() {
+      return [];
+    },
     async getDomain(id: string) {
       if (id === "missing")
         throw Object.assign(new Error("not found"), { status: 404 });
@@ -541,24 +544,58 @@ describe("web app routes", () => {
     }
   });
 
-  it("GET /domains applies tag and note filters from the URL", async () => {
+  it("GET /domains forwards the filters to the API instead of filtering in memory", async () => {
+    const calls: unknown[] = [];
     const api = makeApi({
-      listDomains: async () => ({
-        domains: [
-          makeWatch({ id: "1", domain: "a.com.br", tags: ["x"], notes: "<script>n</script>" }),
-          makeWatch({ id: "2", domain: "b.com.br", tags: [] }),
-        ],
-      }),
+      listDomains: async (query) => {
+        calls.push(query);
+        return { domains: [makeWatch({ id: "1", domain: "a.com.br", tags: ["x", "y"], notes: "<script>n</script>" })] };
+      },
+      listTags: async () => ["x", "y", "<i>z</i>"],
+      getStats: async () => ({ ...(await makeApi().getStats()), totals: { domains: 7, active: 7, paused: 0, available: 0 } }),
+    });
+    const { port, close } = await startApp(api);
+    try {
+      const res = await fetch(
+        `http://127.0.0.1:${port}/domains?tag=x&tag=y&q=script&status=release&priority=HIGH&sort=expiration&dir=desc`,
+      );
+      const html = await res.text();
+      assert.deepEqual(calls, [
+        {
+          q: "script",
+          tags: ["x", "y"],
+          status: ["RELEASE_PENDING", "RELEASE_PROCESS"],
+          priority: "HIGH",
+          sort: "expiration_at",
+          order: "desc",
+        },
+      ]);
+      assert.match(html, /a\.com\.br/);
+      assert.match(html, /1 de 7 domínio\(s\) monitorados/);
+      assert.match(html, /name="tag" value="x" checked="checked"/);
+      assert.match(html, /name="tag" value="y" checked="checked"/);
+      assert.match(html, /value="&lt;i&gt;z&lt;\/i&gt;" \/>/);
+      assert.doesNotMatch(html, /<script>n/);
+      assert.doesNotMatch(html, /<i>z<\/i>/);
+    } finally {
+      await close();
+    }
+  });
+
+  it("GET /domains still renders when the tag list or the total are unavailable", async () => {
+    const api = makeApi({
+      listTags: async () => {
+        throw new Error("down");
+      },
+      getStats: async () => {
+        throw new Error("down");
+      },
     });
     const { port, close } = await startApp(api);
     try {
       const res = await fetch(`http://127.0.0.1:${port}/domains?tag=x`);
-      const html = await res.text();
-      assert.match(html, /a\.com\.br/);
-      assert.doesNotMatch(html, /b\.com\.br/);
-      const byNote = await (await fetch(`http://127.0.0.1:${port}/domains?q=script`)).text();
-      assert.match(byNote, /a\.com\.br/);
-      assert.doesNotMatch(byNote, /<script>n/);
+      assert.equal(res.status, 200);
+      assert.match(await res.text(), /1 de 1 domínio/);
     } finally {
       await close();
     }
