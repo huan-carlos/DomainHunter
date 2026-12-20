@@ -3,8 +3,11 @@
  *
  * Reader: UTF-8 BOM, `,` or `;` separator (detected from the header line),
  * quoted fields with `""` escapes and embedded newlines, blank lines skipped.
- * Writer: CRLF records and formula-injection protection (cells starting with
- * `=`, `+`, `-` or `@` are prefixed with `'`).
+ * Writer: CRLF records and formula-injection protection (OWASP): cells that
+ * start with `=`, `+`, `-`, `@`, TAB or CR are prefixed with `'`. A legitimate
+ * leading `'` (followed by a dangerous character, after any other `'`) is
+ * prefixed too, so `unguardCell` removes the marker only where the exporter
+ * put it and import restores the exact original value.
  */
 
 export interface CsvRow {
@@ -101,10 +104,21 @@ export function parseCsv(input: string): ParsedCsv {
   };
 }
 
+const DANGEROUS_START = /^'*[=+\-@\t\r]/;
+
+/** Prefix `'` when the value could be read as a formula, or would be mistaken for the marker. */
+export function guardCell(text: string): string {
+  return DANGEROUS_START.test(text) ? `'${text}` : text;
+}
+
+/** Inverse of `guardCell`: drop one `'` only if what remains still looks dangerous. */
+export function unguardCell(text: string): string {
+  return text.startsWith("'") && DANGEROUS_START.test(text.slice(1)) ? text.slice(1) : text;
+}
+
 export function escapeCsvCell(value: string | number | null | undefined): string {
   if (value == null) return "";
-  let text = String(value);
-  if (/^[=+\-@]/.test(text)) text = `'${text}`;
+  let text = guardCell(String(value));
   if (/[",;\r\n]/.test(text)) return `"${text.replace(/"/g, '""')}"`;
   return text;
 }

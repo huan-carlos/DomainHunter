@@ -1,6 +1,6 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { parseCsv, serializeCsv, escapeCsvCell } from "./csv.ts";
+import { parseCsv, serializeCsv, escapeCsvCell, unguardCell } from "./csv.ts";
 
 describe("parseCsv", () => {
   it("parses header and rows with comma separator and line numbers", () => {
@@ -45,5 +45,27 @@ describe("serializeCsv", () => {
   it("round-trips through parseCsv", () => {
     const text = serializeCsv(["domain", "note"], [["a.com.br", 'x,"y"\nz']]);
     assert.equal(parseCsv(text).rows[0]?.cells[1], 'x,"y"\nz');
+  });
+});
+
+describe("formula guard round-trip (B4)", () => {
+  const originals = [
+    "=1+1", "+1", "-1", "@SUM(A1)", "\tcmd", "\rcmd", "\r\ncmd",
+    "'=x", "''=x", "'+x", "'\tx", // legitimate leading apostrophe before a dangerous char
+    "'abc", "'", "''", "'normal", "plain", "a'=b", "", " =x",
+  ];
+  for (const original of originals) {
+    it(`restores ${JSON.stringify(original)} exactly`, () => {
+      const csv = serializeCsv(["domain", "notes"], [["a.com.br", original]]);
+      const cell = parseCsv(csv).rows[0]!.cells[1]!;
+      assert.equal(unguardCell(cell), original);
+    });
+  }
+
+  it("guards tab and carriage-return starts, and only prefixes when needed", () => {
+    assert.equal(escapeCsvCell("\tx"), "'\tx");
+    assert.equal(escapeCsvCell("\rx"), '"\'\rx"');
+    assert.equal(escapeCsvCell("'abc"), "'abc");
+    assert.equal(escapeCsvCell("'=x"), "''=x");
   });
 });

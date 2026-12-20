@@ -4,7 +4,7 @@
  */
 import { normalizeNotes, normalizeTags, TagValidationError, type DomainWatch } from "@domainhunter/domain-core";
 import type { BatchItemInput } from "./batch.ts";
-import { parseCsv, serializeCsv } from "./csv.ts";
+import { parseCsv, serializeCsv, unguardCell as unguard } from "./csv.ts";
 
 const PRIORITIES = ["CRITICAL", "HIGH", "MEDIUM", "LOW"] as const;
 const STATES = ["ACTIVE", "PAUSED"] as const;
@@ -27,23 +27,20 @@ export class ImportFormatError extends Error {}
 
 type Fields = { priority?: unknown; monitoringState?: unknown; tags?: unknown; notes?: unknown };
 
-/** Undo the export's CSV formula guard (`'=...` becomes `=...`). */
-function unguard(value: string): string {
-  return /^'[=+\-@]/.test(value) ? value.slice(1) : value;
-}
-
 /** Tags arrive as `a;b;c` text or as a JSON array. */
-function parseTagsField(value: unknown): string[] | undefined {
+function parseTagsField(value: unknown, undo: (v: string) => string): string[] | undefined {
   if (value == null) return undefined;
   const list = Array.isArray(value)
     ? value
     : typeof value === "string"
-      ? unguard(value).split(";").filter((t) => t.trim() !== "")
+      ? undo(value).split(";").filter((t) => t.trim() !== "")
       : value;
   return normalizeTags(list);
 }
 
-function applyFields(item: BatchItemInput, fields: Fields): BatchItemInput {
+/** `csv` cells carry the export's formula guard; JSON values are raw. */
+function applyFields(item: BatchItemInput, fields: Fields, source: "csv" | "json"): BatchItemInput {
+  const undo = source === "csv" ? unguard : (v: string) => v;
   const priority = typeof fields.priority === "string" ? fields.priority.trim().toUpperCase() : "";
   const state = typeof fields.monitoringState === "string" ? fields.monitoringState.trim().toUpperCase() : "";
   if (fields.priority != null && typeof fields.priority !== "string") {
@@ -53,10 +50,10 @@ function applyFields(item: BatchItemInput, fields: Fields): BatchItemInput {
     return { ...item, error: "monitoring_state inválido" };
   }
   try {
-    const tags = parseTagsField(fields.tags);
+    const tags = parseTagsField(fields.tags, undo);
     if (tags != null && tags.length > 0) item.tags = tags;
     if (fields.notes != null) {
-      const notes = normalizeNotes(typeof fields.notes === "string" ? unguard(fields.notes) : fields.notes);
+      const notes = normalizeNotes(typeof fields.notes === "string" ? undo(fields.notes) : fields.notes);
       if (notes != null) item.notes = notes;
     }
   } catch (error) {
@@ -95,6 +92,7 @@ export function parseImportCsv(text: string): BatchItemInput[] {
         tags: tagsCol >= 0 ? (row.cells[tagsCol] ?? "") : undefined,
         notes: notesCol >= 0 ? (row.cells[notesCol] ?? "") : undefined,
       },
+      "csv",
     ),
   );
 }
@@ -116,6 +114,7 @@ export function parseImportJson(value: unknown): BatchItemInput[] {
           tags: typeof o.tags === "string" ? o.tags.split(";").filter((t) => t.trim() !== "") : o.tags,
           notes: o.notes,
         },
+        "json",
       );
     }
     return { domain: String(entry), error: "item inválido" };
