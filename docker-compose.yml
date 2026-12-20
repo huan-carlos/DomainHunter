@@ -9,6 +9,7 @@ services:
       HOST: 0.0.0.0
       PORT: "3000"
       DOMAINHUNTER_DB_PATH: /data/domainhunter.sqlite
+      INITIAL_CHECK_MIN_INTERVAL_MS: ${INITIAL_CHECK_MIN_INTERVAL_MS:-500}
     volumes:
       - domainhunter-data:/data
     restart: unless-stopped

@@ -254,3 +254,56 @@ describe("GET /domains/export", () => {
     }
   });
 });
+
+describe("initial check limiter in batch/import", () => {
+  it("spaces new domains, keeps the domain on RATE_LIMIT and leaves the INITIAL job queued", async () => {
+    const { createInitialCheckLimiter } = await import("../application/initial-check-limiter.ts");
+    let t = 0;
+    const sleeps: number[] = [];
+    const limiter = createInitialCheckLimiter({
+      minIntervalMs: 500,
+      now: () => t,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+        t += ms;
+      },
+    });
+    const base0 = providers();
+    const limited = Object.assign(new Error("429"), { code: "RATE_LIMIT" });
+    const deps = makeDeps({
+      initialCheckLimiter: limiter,
+      providers: {
+        ...base0,
+        whois: {
+          async query(domain: string) {
+            if (domain === "a.com.br") throw limited;
+            return base0.whois.query(domain);
+          },
+        },
+        rdap: {
+          async query(domain: string) {
+            if (domain === "a.com.br") throw limited;
+            return base0.rdap.query(domain);
+          },
+        },
+        isavail: {
+          async check(domain: string) {
+            if (domain === "a.com.br") throw limited;
+            return base0.isavail.check(domain);
+          },
+        },
+      },
+    });
+    await withApp(deps, async (url) => {
+      const res = await post(url, "/domains/batch", JSON.stringify({ domains: ["a.com.br", "b.com.br"] }), "application/json");
+      const body = (await res.json()) as { results: any[] };
+      assert.deepEqual(body.results.map((r) => r.status), ["created", "created"]);
+    });
+    const a = deps.watches.findByDomain("a.com.br");
+    assert.ok(a);
+    assert.equal(a.status, "UNKNOWN");
+    assert.ok(a.checkFailureCount >= 1);
+    // b.com.br waited for the 5 s RATE_LIMIT pause (which covers the 500 ms interval).
+    assert.deepEqual(sleeps, [5000]);
+  });
+});

@@ -80,6 +80,7 @@ O servidor e o worker usam o mesmo caminho padrão para o banco local. No Docker
 | `DOMAINHUNTER_DB_PATH` | Caminho do banco SQLite compartilhado pelo servidor e worker |
 | `DOMAINHUNTER_API_URL` | Endereço da API usado pelo painel; padrão `http://127.0.0.1:3000` |
 | `HOST` e `PORT` | Endereço e porta de escuta de cada processo |
+| `INITIAL_CHECK_MIN_INTERVAL_MS` | Intervalo mínimo entre as consultas iniciais do cadastro em lote e da importação; padrão 500 ms. Ao receber `RATE_LIMIT` de uma fonte, o servidor pausa 5 s (dobrando até 60 s) antes da próxima consulta; o domínio é mantido e o worker tenta de novo |
 | `DOMAINHUNTER_POLL_MS` | Intervalo de consulta da fila pelo worker; padrão 5000 ms |
 | `DOMAINHUNTER_NOTIFICATION_EMAIL_TO` | Destinatário dos alertas por e-mail |
 | `DOMAINHUNTER_SMTP_*` | Configuração SMTP para envio por e-mail; sem host, os alertas ficam apenas no painel |
