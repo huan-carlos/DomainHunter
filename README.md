@@ -92,6 +92,8 @@ O servidor e o worker usam o mesmo caminho padrão para o banco local. No Docker
 | `WEB_PORT` | Porta local publicada pelo Docker Compose; padrão 6645 |
 | `REGISTRO_BR_URL` | Endereço do Registro.br usado pelo painel |
 
+No Docker Compose, as variáveis de canais de notificação são declaradas uma só vez (`x-notification-env`) e chegam ao `server`, que define quais canais a matriz de preferências oferece, e ao `automations`, que faz as entregas. Basta preenchê-las no `.env`; nenhum valor sensível fica no `docker-compose.yml`.
+
 Cada canal de webhook (ntfy, Discord, Telegram e Apprise) só é ativado quando todas as suas variáveis obrigatórias estão presentes; os demais são ignorados sem erro. Eles recebem os mesmos alertas do e-mail (prioridade acima de baixa), com deduplicação e nova tentativa independentes por canal, de modo que a falha de um não afeta os outros. Cada requisição tem limite de 10 s; respostas HTTP 4xx (exceto 429) são falhas definitivas, e 429 e 5xx são tentadas novamente. Tokens e URLs de webhook nunca são registrados nas mensagens de erro.
 
 O painel armazena um e-mail de alerta e a antecedência de aviso de expiração. O envio pelo worker depende da configuração SMTP e de `DOMAINHUNTER_NOTIFICATION_EMAIL_TO` no ambiente.
