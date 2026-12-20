@@ -311,7 +311,7 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
       const read = await readPreferenceBody(req, res);
       if (!read.ok) return;
       try {
-        deps.preferences.replaceGlobal(parsePreferenceList(read.body));
+        deps.preferences.replaceGlobal(parsePreferenceList(read.body), deps.activeChannels?.() ?? ["dashboard"]);
       } catch (error) {
         sendPreferenceError(res, error);
         return;
@@ -339,7 +339,7 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
       const read = await readPreferenceBody(req, res);
       if (!read.ok) return;
       try {
-        deps.preferences.replaceForDomain(id, parsePreferenceList(read.body));
+        deps.preferences.replaceForDomain(id, parsePreferenceList(read.body), deps.activeChannels?.() ?? ["dashboard"]);
       } catch (error) {
         sendPreferenceError(res, error);
         return;

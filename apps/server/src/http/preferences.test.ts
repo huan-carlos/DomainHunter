@@ -181,3 +181,46 @@ describe("POST /notification-preferences/bulk", () => {
     });
   });
 });
+
+describe("PUT preserves rules of inactive channels", () => {
+  it("global: a rule for a channel disabled by env survives a PUT and returns when the channel is reactivated", async () => {
+    const deps = makeDeps();
+    let active: ("dashboard" | "email" | "ntfy")[] = ["dashboard", "email", "ntfy"];
+    deps.activeChannels = () => active;
+    await withApp(deps, async (base) => {
+      await send(base, "PUT", "/notification-preferences", {
+        preferences: [{ eventType: "DOMAIN_RENEWED", channel: "ntfy", enabled: false }],
+      });
+      active = ["dashboard", "email"];
+      const res = await send(base, "PUT", "/notification-preferences", {
+        preferences: [{ eventType: "DOMAIN_AVAILABLE", channel: "email", enabled: false }],
+      });
+      assert.equal(res.status, 200);
+      active = ["dashboard", "email", "ntfy"];
+      const body = (await (await send(base, "GET", "/notification-preferences")).json()) as { preferences: Cell[] };
+      assert.equal(cell(body, "DOMAIN_RENEWED", "ntfy")?.enabled, false);
+      assert.equal(cell(body, "DOMAIN_RENEWED", "ntfy")?.inherited, false);
+      assert.equal(cell(body, "DOMAIN_AVAILABLE", "email")?.enabled, false);
+    });
+  });
+
+  it("per domain: same guarantee for overrides", async () => {
+    const deps = makeDeps();
+    let active: ("dashboard" | "email" | "ntfy")[] = ["dashboard", "email", "ntfy"];
+    deps.activeChannels = () => active;
+    const w = seed(deps, "a.com.br");
+    await withApp(deps, async (base) => {
+      await send(base, "PUT", `/domains/${w.id}/notification-preferences`, {
+        preferences: [{ eventType: "DOMAIN_RENEWED", channel: "ntfy", enabled: false }],
+      });
+      active = ["dashboard", "email"];
+      await send(base, "PUT", `/domains/${w.id}/notification-preferences`, {
+        preferences: [{ eventType: "DOMAIN_AVAILABLE", channel: "email", enabled: false }],
+      });
+      active = ["dashboard", "email", "ntfy"];
+      const body = (await (await send(base, "GET", `/domains/${w.id}/notification-preferences`)).json()) as { preferences: Cell[] };
+      assert.equal(cell(body, "DOMAIN_RENEWED", "ntfy")?.enabled, false);
+      assert.equal(cell(body, "DOMAIN_RENEWED", "ntfy")?.inherited, false);
+    });
+  });
+});

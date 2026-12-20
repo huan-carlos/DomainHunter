@@ -26,6 +26,22 @@ describe("SqliteNotificationPreferenceRepository", () => {
     ]);
   });
 
+  it("replace limited to some channels keeps the rules of the others", () => {
+    const { repo, a } = setup();
+    repo.replaceGlobal([
+      { eventType: "DOMAIN_RENEWED", channel: "ntfy", enabled: false },
+      { eventType: "DOMAIN_RENEWED", channel: "email", enabled: false },
+    ]);
+    repo.replaceGlobal([{ eventType: "DOMAIN_AVAILABLE", channel: "email", enabled: false }], ["dashboard", "email"]);
+    assert.deepEqual(
+      repo.listGlobal().map((r) => `${r.eventType}|${r.channel}`),
+      ["DOMAIN_AVAILABLE|email", "DOMAIN_RENEWED|ntfy"],
+    );
+    repo.replaceForDomain(a.id, [{ eventType: "DOMAIN_RENEWED", channel: "ntfy", enabled: false }]);
+    repo.replaceForDomain(a.id, [], ["email"]);
+    assert.equal(repo.listForDomain(a.id).length, 1);
+  });
+
   it("global and domain rules coexist and are kept apart", () => {
     const { repo, a, b } = setup();
     repo.replaceGlobal([{ eventType: "DOMAIN_RENEWED", channel: "email", enabled: false }]);

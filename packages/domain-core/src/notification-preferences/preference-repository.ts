@@ -15,10 +15,17 @@ export interface NotificationPreferenceRepository {
   listForDomain(domainWatchId: string): PreferenceRule[];
   /** Global plus the domain's own rules (input of `resolvePreference`). */
   rulesFor(domainWatchId: string): PreferenceRule[];
-  /** Replaces the whole set of global rules. */
-  replaceGlobal(rules: readonly PreferenceInput[]): void;
-  /** Replaces the whole set of overrides of a domain. */
-  replaceForDomain(domainWatchId: string, rules: readonly PreferenceInput[]): void;
+  /**
+   * Replaces the set of global rules. With `channels`, only the rules of those
+   * channels are replaced; rules of other (inactive) channels are preserved.
+   */
+  replaceGlobal(rules: readonly PreferenceInput[], channels?: readonly NotificationChannel[]): void;
+  /** Same as `replaceGlobal`, for the overrides of one domain. */
+  replaceForDomain(
+    domainWatchId: string,
+    rules: readonly PreferenceInput[],
+    channels?: readonly NotificationChannel[],
+  ): void;
   /** Removes every override of a domain (back to the global default). */
   clearForDomain(domainWatchId: string): void;
   /** Applies one rule to many domains (upsert). */
@@ -68,12 +75,16 @@ export class SqliteNotificationPreferenceRepository implements NotificationPrefe
     return [...this.listGlobal(), ...this.listForDomain(domainWatchId)];
   }
 
-  replaceGlobal(rules: readonly PreferenceInput[]): void {
-    this.replace(null, rules);
+  replaceGlobal(rules: readonly PreferenceInput[], channels?: readonly NotificationChannel[]): void {
+    this.replace(null, rules, channels);
   }
 
-  replaceForDomain(domainWatchId: string, rules: readonly PreferenceInput[]): void {
-    this.replace(domainWatchId, rules);
+  replaceForDomain(
+    domainWatchId: string,
+    rules: readonly PreferenceInput[],
+    channels?: readonly NotificationChannel[],
+  ): void {
+    this.replace(domainWatchId, rules, channels);
   }
 
   clearForDomain(domainWatchId: string): void {
@@ -96,12 +107,21 @@ export class SqliteNotificationPreferenceRepository implements NotificationPrefe
       .run(uuidv7(), domainWatchId, rule.eventType, rule.channel, rule.enabled ? 1 : 0);
   }
 
-  private replace(domainWatchId: string | null, rules: readonly PreferenceInput[]): void {
+  private replace(
+    domainWatchId: string | null,
+    rules: readonly PreferenceInput[],
+    channels?: readonly NotificationChannel[],
+  ): void {
     this.transaction(() => {
-      if (domainWatchId === null) {
-        this.db.prepare("DELETE FROM notification_preferences WHERE domain_watch_id IS NULL").run();
-      } else {
-        this.clearForDomain(domainWatchId);
+      const scope = domainWatchId === null ? "domain_watch_id IS NULL" : "domain_watch_id = ?";
+      const params: string[] = domainWatchId === null ? [] : [domainWatchId];
+      let filter = "";
+      if (channels != null) {
+        filter = ` AND channel IN (${channels.map(() => "?").join(", ")})`;
+        params.push(...channels);
+      }
+      if (channels == null || channels.length > 0) {
+        this.db.prepare(`DELETE FROM notification_preferences WHERE ${scope}${filter}`).run(...params);
       }
       for (const rule of rules) this.upsert(domainWatchId, rule);
     });
