@@ -130,6 +130,23 @@ function makeApi(overrides: Partial<DomainApiClient> = {}): DomainApiClient {
     async bulkSetNotificationPreference(input) {
       return { applied: input.domainIds.length, unknown: [] };
     },
+    async listApiTokens() {
+      return [];
+    },
+    async createApiToken(input) {
+      return {
+        id: "tok-1",
+        name: input.name,
+        prefix: "dh_AbCdE",
+        scope: input.scope,
+        createdAt: FIXED_NOW,
+        expiresAt: null,
+        lastUsedAt: null,
+        revokedAt: null,
+        token: "dh_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-ABCDE",
+      };
+    },
+    async revokeApiToken() {},
     async getSettings() {
       return { notificationEmail: null, expirationNoticeDays: 90, expirationNoticeDaysList: [90, 30, 7, 2] };
     },
@@ -1256,6 +1273,188 @@ describe("alert preferences routes", () => {
       assert.match(res.body, /Selecione ao menos um domínio/);
     } finally {
       await close();
+    }
+  });
+});
+
+describe("API tokens page (/settings/tokens)", () => {
+  const SECRET = "dh_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-ABCDE";
+  const tokenDto = (over: Partial<import("./api.ts").ApiTokenDto> = {}): import("./api.ts").ApiTokenDto => ({
+    id: "tok-1",
+    name: "ci",
+    prefix: "dh_AbCdE",
+    scope: "read",
+    createdAt: FIXED_NOW,
+    expiresAt: null,
+    lastUsedAt: null,
+    revokedAt: null,
+    ...over,
+  });
+
+  it("lists tokens by prefix only and never shows a secret", async () => {
+    const { port, close } = await startApp(makeApi({ listApiTokens: async () => [tokenDto()] }));
+    try {
+      const { status, body } = await get(port, "/settings/tokens");
+      assert.equal(status, 200);
+      assert.match(body, /token-row/);
+      assert.match(body, /dh_AbCdE…/);
+      assert.ok(!body.includes(SECRET));
+      assert.doesNotMatch(body, /token-created/);
+    } finally {
+      await close();
+    }
+  });
+
+  it("creating shows the token once; the follow-up listing does not", async () => {
+    let stored = false;
+    const calls: unknown[] = [];
+    const api = makeApi({
+      listApiTokens: async () => (stored ? [tokenDto({ name: "ci" })] : []),
+      createApiToken: async (input) => {
+        calls.push(input);
+        stored = true;
+        return { ...tokenDto({ name: input.name, scope: input.scope }), token: SECRET };
+      },
+    });
+    const { port, close } = await startApp(api);
+    try {
+      const created = await postForm(port, "/settings/tokens", { name: "ci", scope: "write", expiresInDays: "30" });
+      assert.equal(created.status, 200);
+      assert.deepEqual(calls, [{ name: "ci", scope: "write", expiresInDays: 30 }]);
+      assert.match(created.body, /token-created/);
+      assert.ok(created.body.includes(SECRET));
+      assert.match(created.body, /somente esta vez/);
+      assert.match(created.body, /data-copy-target="new-token"/);
+      const res = await fetch(`http://127.0.0.1:${port}/settings/tokens`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: "name=x&scope=read" });
+      assert.equal(res.headers.get("cache-control"), "no-store");
+      const list = await get(port, "/settings/tokens");
+      assert.ok(!list.body.includes(SECRET));
+      assert.doesNotMatch(list.body, /token-created/);
+    } finally {
+      await close();
+    }
+  });
+
+  it("validates name and expiry before calling the API", async () => {
+    let called = 0;
+    const { port, close } = await startApp(makeApi({ createApiToken: async () => { called++; throw new Error("no"); } }));
+    try {
+      assert.equal((await postForm(port, "/settings/tokens", { name: "  ", scope: "read" })).status, 400);
+      assert.equal((await postForm(port, "/settings/tokens", { name: "x".repeat(65), scope: "read" })).status, 400);
+      assert.equal((await postForm(port, "/settings/tokens", { name: "a", scope: "read", expiresInDays: "0" })).status, 400);
+      assert.equal((await postForm(port, "/settings/tokens", { name: "a", scope: "read", expiresInDays: "abc" })).status, 400);
+      assert.equal((await postForm(port, "/settings/tokens", { name: "a", scope: "read", expiresInDays: "3651" })).status, 400);
+      assert.equal(called, 0);
+    } finally {
+      await close();
+    }
+  });
+
+  it("shows the API error (e.g. token limit) without leaking anything", async () => {
+    const api = makeApi({
+      createApiToken: async () => {
+        throw new ApiError(409, "Limite de 50 tokens ativos atingido.", "token_limit_reached");
+      },
+    });
+    const { port, close } = await startApp(api);
+    try {
+      const out = await postForm(port, "/settings/tokens", { name: "a", scope: "read" });
+      assert.equal(out.status, 400);
+      assert.match(out.body, /Limite de 50 tokens/);
+    } finally {
+      await close();
+    }
+  });
+
+  it("revokes via POST and redirects with a notice", async () => {
+    const revoked: string[] = [];
+    const { port, close } = await startApp(makeApi({ revokeApiToken: async (id) => { revoked.push(id); } }));
+    try {
+      const out = await postForm(port, "/settings/tokens/tok-1/revoke");
+      assert.equal(out.status, 303);
+      assert.equal(out.location, "/settings/tokens?notice=revoked");
+      assert.deepEqual(revoked, ["tok-1"]);
+      assert.match((await get(port, "/settings/tokens?notice=revoked")).body, /Token revogado/);
+    } finally {
+      await close();
+    }
+  });
+
+  it("escapes names (XSS) in the listing and in the created banner", async () => {
+    const evil = `<img src=x onerror=alert(1)>"`;
+    const api = makeApi({
+      listApiTokens: async () => [tokenDto({ name: evil, prefix: "dh_<b>" })],
+      createApiToken: async (input) => ({ ...tokenDto({ name: input.name }), token: SECRET }),
+    });
+    const { port, close } = await startApp(api);
+    try {
+      const list = await get(port, "/settings/tokens");
+      assert.ok(!list.body.includes("<img src=x"));
+      assert.ok(!list.body.includes("<b>…"));
+      assert.match(list.body, /&lt;img src=x onerror=alert\(1\)&gt;/);
+      const created = await postForm(port, "/settings/tokens", { name: evil, scope: "read" });
+      assert.ok(!created.body.includes("<img src=x"));
+      const bad = await postForm(port, "/settings/tokens", { name: evil + "x".repeat(70), scope: "read" });
+      assert.ok(!bad.body.includes("<img src=x"));
+    } finally {
+      await close();
+    }
+  });
+
+  it("refuses cross-origin form posts", async () => {
+    let called = 0;
+    const { port, close } = await startApp(makeApi({ createApiToken: async () => { called++; throw new Error("no"); } }));
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/settings/tokens`, {
+        method: "POST",
+        redirect: "manual",
+        headers: { "content-type": "application/x-www-form-urlencoded", origin: "http://evil.example" },
+        body: "name=a&scope=write",
+      });
+      assert.equal(res.status, 403);
+      assert.equal(called, 0);
+    } finally {
+      await close();
+    }
+  });
+
+  it("requires a session when the dashboard password is set", async () => {
+    const app = createWebApp({ api: makeApi(), actionBase: "", authPassword: "s3cr3t" });
+    const server = createServer(app.handle);
+    server.listen(0);
+    await once(server, "listening");
+    const address = server.address();
+    assert.ok(address && typeof address === "object");
+    try {
+      const anon = await get(address.port, "/settings/tokens");
+      assert.equal(anon.status, 303);
+      assert.match(anon.location ?? "", /^\/login/);
+      const anonPost = await postForm(address.port, "/settings/tokens", { name: "a", scope: "read" });
+      assert.equal(anonPost.status, 303);
+      assert.match(anonPost.location ?? "", /^\/login/);
+      const revoke = await postForm(address.port, "/settings/tokens/tok-1/revoke");
+      assert.equal(revoke.status, 303);
+      assert.match(revoke.location ?? "", /^\/login/);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+});
+
+describe("web API credentials", () => {
+  it("createDefaultWebApp refuses to start without DOMAINHUNTER_API_TOKEN", () => {
+    const saved = { ...process.env };
+    try {
+      delete process.env.DOMAINHUNTER_API_TOKEN;
+      delete process.env.DOMAINHUNTER_API_AUTH;
+      assert.throws(() => createDefaultWebApp(), /DOMAINHUNTER_API_TOKEN/);
+      process.env.DOMAINHUNTER_API_AUTH = "disabled";
+      assert.doesNotThrow(() => createDefaultWebApp());
+      delete process.env.DOMAINHUNTER_API_AUTH;
+      process.env.DOMAINHUNTER_API_TOKEN = "x".repeat(40);
+      assert.doesNotThrow(() => createDefaultWebApp());
+    } finally {
+      process.env = saved;
     }
   });
 });

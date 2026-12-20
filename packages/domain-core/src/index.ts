@@ -28,6 +28,7 @@ export * from "./repositories/notification-repository.ts";
 export * from "./repositories/notification-settings-repository.ts";
 export * from "./tags/tag-repository.ts";
 export * from "./stats/stats-repository.ts";
+export * from "./auth/api-token-repository.ts";
 
 export {
   createDatabase,

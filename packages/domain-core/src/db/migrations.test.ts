@@ -86,6 +86,29 @@ describe("migrations", () => {
     assert.throws(() => fresh.prepare("INSERT INTO tags (id, name) VALUES ('2', 'aBC')").run());
   });
 
+  it("migration 7 creates api_tokens in legacy and new databases", () => {
+    const legacy = createInMemoryDatabase();
+    legacy.exec(readFileSync(join(here, "schema.sql"), "utf8"));
+    runMigrations(legacy);
+    const fresh = createInMemoryDatabase();
+    runMigrations(fresh);
+    const expected = [
+      "id", "name", "token_hash", "token_prefix", "scope",
+      "created_at", "expires_at", "last_used_at", "revoked_at",
+    ];
+    for (const db of [legacy, fresh]) {
+      assert.deepEqual(columns(db, "api_tokens"), expected);
+      assert.ok(MIGRATIONS.some((m) => m.version === 7));
+      const ins = (id: string, hash: string, scope: string) =>
+        db.prepare(
+          "INSERT INTO api_tokens (id, name, token_hash, token_prefix, scope, created_at) VALUES (?, 'n', ?, 'dh_abcde', ?, 'x')",
+        ).run(id, hash, scope);
+      ins("1", "h1", "read");
+      assert.throws(() => ins("2", "h1", "write"), "token_hash must be unique");
+      assert.throws(() => ins("3", "h3", "admin"), "scope is restricted");
+    }
+  });
+
   it("is idempotent when run twice", () => {
     const db = createInMemoryDatabase();
     runMigrations(db);
