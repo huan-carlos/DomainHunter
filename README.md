@@ -90,6 +90,7 @@ O servidor e o worker usam o mesmo caminho padrão para o banco local. No Docker
 | `DOMAINHUNTER_PASSWORD` | Senha do painel; obrigatória no Docker Compose; a sessão expira em 12 horas |
 | `DOMAINHUNTER_API_TOKEN` | Token de administração da API (mínimo 32 caracteres, sem espaços). Obrigatório no servidor e no painel; o painel o envia em `Authorization: Bearer` e ele nunca chega ao navegador. Gere com `openssl rand -base64 48` |
 | `DOMAINHUNTER_API_AUTH` | Único valor aceito: `disabled`, que desliga a autenticação da API (aviso na inicialização). Apenas para desenvolvimento local |
+| `DOMAINHUNTER_TRUST_PROXY` | Opcional: `true` usa o primeiro valor de `X-Forwarded-For` como IP do cliente no limitador de falhas; padrão desligado. Só atrás de proxy confiável |
 | `DOMAINHUNTER_DB_PATH` | Caminho do banco SQLite compartilhado pelo servidor e worker |
 | `DOMAINHUNTER_API_URL` | Endereço da API usado pelo painel; padrão `http://127.0.0.1:3000` |
 | `HOST` e `PORT` | Endereço e porta de escuta de cada processo |
@@ -136,7 +137,7 @@ Todas as rotas exigem `Authorization: Bearer <token>`, exceto `GET /health` (pú
 
 - **Token de administração:** `DOMAINHUNTER_API_TOKEN`. Escopo total e o único que gerencia tokens. Gere um forte com `openssl rand -base64 48`. O servidor não sobe sem ele (nem com menos de 32 caracteres).
 - **Tokens de API** (para scripts e integrações), criados com o token de administração ou pela página `/settings/tokens` do painel. Formato `dh_` + 32 bytes aleatórios em base64url, exibido **uma única vez** na criação. O banco guarda só o hash SHA-256, o prefixo (8 primeiros caracteres) e metadados; o token nunca é registrado em logs nem aparece nas listagens. Escopos: `read` (apenas `GET` e `HEAD`) e `write` (todos os métodos de domínio). Tokens do banco nunca acessam as rotas de gestão. Máximo de 50 tokens ativos; `last_used_at` é atualizado no máximo 1 vez por minuto.
-- **Limite de falhas:** 20 falhas de autenticação por minuto por IP de origem (`remoteAddress`) resultam em `429` com `Retry-After`; durante o bloqueio, até credenciais válidas daquele IP são recusadas. Atrás de proxy reverso todas as requisições chegam do mesmo IP; mantenha a API na rede interna.
+- **Limite de falhas:** 20 tokens Bearer inválidos, expirados ou revogados por minuto, por IP de origem, resultam em `429` com `Retry-After` para as próximas requisições inválidas daquele IP. A credencial é sempre avaliada: um token válido passa mesmo com o IP bloqueado e zera o contador. Requisições sem cabeçalho `Authorization` respondem `401` e não contam como falha. O IP vem de `remoteAddress`; com `DOMAINHUNTER_TRUST_PROXY=true` usa-se o primeiro valor de `X-Forwarded-For`. **Ligue isso só atrás de um proxy confiável que sobrescreva o cabeçalho**; caso contrário qualquer cliente forja o próprio IP. A memória do limitador é limitada (10 mil IPs).
 - **Painel:** envia o token de administração em todas as chamadas à API; ele existe só no servidor do painel. A página `/settings/tokens` (exige login) lista, cria e revoga tokens; os formulários rejeitam `Origin` diferente de `Host` além do cookie `SameSite=Lax`.
 
 | Método e rota | Função (somente token de administração) |

@@ -91,6 +91,7 @@ export function createDefaultApp(options?: {
     tokens: new SqliteApiTokenRepository(db),
     ...(options?.clock != null ? { clock: options.clock } : {}),
     ...(options?.log != null ? { log: options.log } : {}),
+    trustProxy: process.env.DOMAINHUNTER_TRUST_PROXY === "true",
   });
 }
 

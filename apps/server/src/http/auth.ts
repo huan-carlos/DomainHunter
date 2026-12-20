@@ -85,6 +85,11 @@ export interface AuthenticatedAppOptions {
   clock?: () => string;
   /** Receives operational warnings (never a token). */
   log?: (message: string) => void;
+  /**
+   * Use the first `X-Forwarded-For` value as the client IP. Only enable behind
+   * a trusted reverse proxy that overwrites the header; default off.
+   */
+  trustProxy?: boolean;
 }
 
 function sendJson(
@@ -110,6 +115,15 @@ function safeEqual(candidate: string, expectedDigest: Buffer): boolean {
   return timingSafeEqual(sha256(candidate), expectedDigest);
 }
 
+function clientIp(req: IncomingMessage, trustProxy: boolean): string {
+  if (trustProxy) {
+    const forwarded = req.headers["x-forwarded-for"];
+    const first = (Array.isArray(forwarded) ? forwarded[0] : forwarded)?.split(",")[0]?.trim();
+    if (first) return first;
+  }
+  return req.socket.remoteAddress ?? "unknown";
+}
+
 function bearerToken(req: IncomingMessage): string | null {
   const header = req.headers.authorization;
   if (typeof header !== "string") return null;
@@ -117,8 +131,22 @@ function bearerToken(req: IncomingMessage): string | null {
   return match?.[1] ?? null;
 }
 
-class FailureLimiter {
+export class FailureLimiter {
   private readonly entries = new Map<string, { count: number; windowStart: number }>();
+  private readonly maxEntries: number;
+
+  constructor(maxEntries: number = MAX_TRACKED_IPS) {
+    this.maxEntries = maxEntries;
+  }
+
+  get size(): number {
+    return this.entries.size;
+  }
+
+  /** A successful authentication clears the IP's failures. */
+  reset(ip: string): void {
+    this.entries.delete(ip);
+  }
 
   /** Seconds until the IP may retry, or 0 when it is not blocked. */
   blockedFor(ip: string, nowMs: number): number {
@@ -135,7 +163,7 @@ class FailureLimiter {
   record(ip: string, nowMs: number): void {
     const entry = this.entries.get(ip);
     if (!entry || nowMs - entry.windowStart >= AUTH_FAILURE_WINDOW_MS) {
-      if (this.entries.size >= MAX_TRACKED_IPS) this.prune(nowMs);
+      if (this.entries.size >= this.maxEntries) this.prune(nowMs);
       this.entries.set(ip, { count: 1, windowStart: nowMs });
       return;
     }
@@ -147,7 +175,7 @@ class FailureLimiter {
       if (nowMs - entry.windowStart >= AUTH_FAILURE_WINDOW_MS) this.entries.delete(ip);
     }
     // Still full of live entries: drop the oldest to stay bounded.
-    while (this.entries.size >= MAX_TRACKED_IPS) {
+    while (this.entries.size >= this.maxEntries) {
       const oldest = this.entries.keys().next().value;
       if (oldest === undefined) break;
       this.entries.delete(oldest);
@@ -193,13 +221,6 @@ export function createAuthenticatedApp(inner: DomainApp, options: AuthenticatedA
   const clock = options.clock ?? (() => new Date().toISOString());
   const log = options.log ?? ((m: string) => console.warn(m));
   const limiter = new FailureLimiter();
-
-  function unauthorized(res: ServerResponse, ip: string, nowMs: number): void {
-    limiter.record(ip, nowMs);
-    sendJson(res, 401, { error: "unauthorized", message: "Credenciais ausentes ou inválidas." }, {
-      "www-authenticate": "Bearer",
-    });
-  }
 
   async function handleTokenRoutes(
     method: string,
@@ -276,33 +297,40 @@ export function createAuthenticatedApp(inner: DomainApp, options: AuthenticatedA
 
       const now = clock();
       const nowMs = Date.parse(now);
-      const ip = req.socket.remoteAddress ?? "unknown";
+      const ip = clientIp(req, options.trustProxy === true);
 
-      const wait = limiter.blockedFor(ip, nowMs);
-      if (wait > 0) {
-        log(`auth: excesso de falhas de autenticação; origem bloqueada por ${wait}s`);
-        sendJson(res, 429, { error: "too_many_requests", message: "Muitas tentativas. Tente novamente mais tarde." }, {
-          "retry-after": String(wait),
-        });
-        return;
-      }
-
+      // The credential is always evaluated, even for a blocked IP, so a valid
+      // token is never locked out by someone else's failures from the same IP.
+      const presentedHeader = req.headers.authorization;
       const presented = bearerToken(req);
-      if (presented == null) return unauthorized(res, ip, nowMs);
-
-      // Admin first (constant time). Otherwise look the hash up in the database.
-      // Both paths always compute a SHA-256 so timing does not depend on shape.
-      const isAdmin = safeEqual(presented, adminDigest);
+      const isAdmin = presented != null && safeEqual(presented, adminDigest);
       let record: ApiTokenRecord | null = null;
-      if (!isAdmin) {
-        if (!looksLikeApiToken(presented)) return unauthorized(res, ip, nowMs);
+      let valid = isAdmin;
+      if (!isAdmin && presented != null && looksLikeApiToken(presented)) {
         record = tokens.findByHash(hashApiToken(presented));
-        const valid =
+        valid =
           record != null &&
           record.revokedAt == null &&
           (record.expiresAt == null || Date.parse(record.expiresAt) > nowMs);
-        if (!valid) return unauthorized(res, ip, nowMs);
       }
+
+      if (!valid) {
+        const wait = limiter.blockedFor(ip, nowMs);
+        if (wait > 0) {
+          log(`auth: excesso de falhas de autenticação; origem bloqueada por ${wait}s`);
+          sendJson(res, 429, { error: "too_many_requests", message: "Muitas tentativas. Tente novamente mais tarde." }, {
+            "retry-after": String(wait),
+          });
+          return;
+        }
+        // Only a presented (invalid) credential counts; no header does not.
+        if (presentedHeader != null) limiter.record(ip, nowMs);
+        sendJson(res, 401, { error: "unauthorized", message: "Credenciais ausentes ou inválidas." }, {
+          "www-authenticate": "Bearer",
+        });
+        return;
+      }
+      limiter.reset(ip);
 
       const isManagement = path === "/api-tokens" || path.startsWith("/api-tokens/");
       if (isManagement) {

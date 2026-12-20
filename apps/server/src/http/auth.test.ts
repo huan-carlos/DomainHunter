@@ -10,7 +10,7 @@ import {
   SqliteApiTokenRepository,
 } from "@domainhunter/domain-core";
 import type { DomainApp } from "./app.ts";
-import { createAuthenticatedApp, resolveAuthConfig, AUTH_FAILURE_LIMIT } from "./auth.ts";
+import { createAuthenticatedApp, resolveAuthConfig, AUTH_FAILURE_LIMIT, FailureLimiter } from "./auth.ts";
 
 const ADMIN = "a".repeat(40);
 const T0 = Date.parse("2026-08-11T12:00:00.000Z");
@@ -30,7 +30,7 @@ interface Harness {
   close: () => Promise<void>;
 }
 
-async function start(opts: { disabled?: boolean } = {}): Promise<Harness> {
+async function start(opts: { disabled?: boolean; trustProxy?: boolean } = {}): Promise<Harness> {
   const db = createInMemoryDatabase();
   migrate(db);
   const repo = new SqliteApiTokenRepository(db);
@@ -41,6 +41,7 @@ async function start(opts: { disabled?: boolean } = {}): Promise<Harness> {
     tokens: repo,
     clock: () => new Date(clock.now).toISOString(),
     log: (m) => logs.push(m),
+    ...(opts.trustProxy ? { trustProxy: true } : {}),
   });
   const server: Server = createServer((req, res) => void app.handle(req, res));
   server.listen(0, "127.0.0.1");
@@ -56,10 +57,11 @@ async function start(opts: { disabled?: boolean } = {}): Promise<Harness> {
   };
 }
 
-async function call(h: Harness, method: string, path: string, token?: string, body?: unknown) {
+async function call(h: Harness, method: string, path: string, token?: string, body?: unknown, extraHeaders: Record<string, string> = {}) {
   const res = await fetch(`http://127.0.0.1:${h.port}${path}`, {
     method,
     headers: {
+      ...extraHeaders,
       ...(token != null ? { authorization: `Bearer ${token}` } : {}),
       ...(body !== undefined ? { "content-type": "application/json" } : {}),
     },
@@ -306,7 +308,7 @@ describe("token management", () => {
 });
 
 describe("brute-force limiter", () => {
-  it("returns 429 with Retry-After after too many failures, then recovers", async () => {
+  it("returns 429 with Retry-After after too many invalid tokens, then recovers", async () => {
     const h = await start();
     try {
       for (let i = 0; i < AUTH_FAILURE_LIMIT; i++) {
@@ -315,11 +317,45 @@ describe("brute-force limiter", () => {
       const blocked = await call(h, "GET", "/domains", "errado");
       assert.equal(blocked.status, 429);
       assert.ok(Number(blocked.headers.get("retry-after")) >= 1);
-      // Even a valid credential is refused while blocked.
-      assert.equal((await call(h, "GET", "/domains", ADMIN)).status, 429);
+      assert.equal((await call(h, "GET", "/domains")).status, 429, "missing header while blocked");
       h.clock.now = T0 + 61_000;
-      assert.equal((await call(h, "GET", "/domains", ADMIN)).status, 200);
       assert.equal((await call(h, "GET", "/domains", "errado")).status, 401);
+    } finally { await h.close(); }
+  });
+
+  it("a valid token still passes from a blocked IP and resets the counter", async () => {
+    const h = await start();
+    try {
+      const db = await createToken(h, "read");
+      for (let i = 0; i < AUTH_FAILURE_LIMIT + 3; i++) await call(h, "GET", "/domains", "errado");
+      assert.equal((await call(h, "GET", "/domains", "errado")).status, 429);
+      assert.equal((await call(h, "GET", "/domains", ADMIN)).status, 200);
+      // success reset the counter: the attacker needs 20 new failures to be blocked again
+      assert.equal((await call(h, "GET", "/domains", "errado")).status, 401);
+      for (let i = 0; i < AUTH_FAILURE_LIMIT + 1; i++) await call(h, "GET", "/domains", "errado");
+      assert.equal((await call(h, "GET", "/domains", "errado")).status, 429);
+      assert.equal((await call(h, "GET", "/domains", db.token)).status, 200);
+      assert.equal((await call(h, "GET", "/domains", "errado")).status, 401);
+    } finally { await h.close(); }
+  });
+
+  it("requests without Authorization never count nor block", async () => {
+    const h = await start();
+    try {
+      for (let i = 0; i < AUTH_FAILURE_LIMIT * 3; i++) {
+        assert.equal((await call(h, "GET", "/domains")).status, 401);
+      }
+      assert.equal((await call(h, "GET", "/domains", ADMIN)).status, 200);
+    } finally { await h.close(); }
+  });
+
+  it("expired and revoked tokens count as failures", async () => {
+    const h = await start();
+    try {
+      const t = await createToken(h, "read");
+      await call(h, "DELETE", `/api-tokens/${t.id}`, ADMIN);
+      for (let i = 0; i < AUTH_FAILURE_LIMIT; i++) assert.equal((await call(h, "GET", "/domains", t.token)).status, 401);
+      assert.equal((await call(h, "GET", "/domains", t.token)).status, 429);
     } finally { await h.close(); }
   });
 
@@ -331,6 +367,39 @@ describe("brute-force limiter", () => {
         assert.equal((await call(h, "GET", "/domains", ADMIN)).status, 200);
       }
     } finally { await h.close(); }
+  });
+
+  it("uses socket.remoteAddress by default and ignores X-Forwarded-For", async () => {
+    const h = await start();
+    try {
+      for (let i = 0; i < AUTH_FAILURE_LIMIT; i++) {
+        await call(h, "GET", "/domains", "errado", undefined, { "x-forwarded-for": `10.0.0.${i}` });
+      }
+      assert.equal((await call(h, "GET", "/domains", "errado", undefined, { "x-forwarded-for": "10.9.9.9" })).status, 429);
+    } finally { await h.close(); }
+  });
+
+  it("with trustProxy, the first X-Forwarded-For value is the client", async () => {
+    const h = await start({ trustProxy: true });
+    try {
+      const xff = { "x-forwarded-for": "203.0.113.7, 10.0.0.1" };
+      for (let i = 0; i < AUTH_FAILURE_LIMIT; i++) await call(h, "GET", "/domains", "errado", undefined, xff);
+      assert.equal((await call(h, "GET", "/domains", "errado", undefined, xff)).status, 429);
+      assert.equal((await call(h, "GET", "/domains", "errado", undefined, { "x-forwarded-for": "203.0.113.8" })).status, 401);
+    } finally { await h.close(); }
+  });
+
+  it("limiter memory is bounded: expired entries are dropped and the map is capped", () => {
+    const limiter = new FailureLimiter(5);
+    for (let i = 0; i < 5; i++) limiter.record(`ip${i}`, T0 + i);
+    assert.equal(limiter.size, 5);
+    limiter.record("novo", T0 + 10);
+    assert.equal(limiter.size, 5, "oldest evicted at capacity");
+    // everything expires after the window; the next insert cleans up
+    limiter.record("depois", T0 + 3_600_000);
+    assert.equal(limiter.size, 1);
+    for (let i = 0; i < 1000; i++) limiter.record(`x${i}`, T0 + 3_600_000 + i);
+    assert.ok(limiter.size <= 5);
   });
 
   it("never writes a token into the logs", async () => {
