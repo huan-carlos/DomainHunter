@@ -59,7 +59,18 @@ pnpm --filter @domainhunter/web dev
 pnpm --filter @domainhunter/automations dev
 ```
 
-**Nenhuma variável de ambiente é obrigatória para testar localmente.** Sem `DOMAINHUNTER_PASSWORD`, o painel usa a senha padrão `domainhunter`; defina uma senha própria antes de permitir acesso de outras pessoas. A API não possui autenticação própria; mantenha-a acessível apenas na rede interna ou no endereço local.
+> **Mudança incompatível:** a API agora exige autenticação por token em todas as rotas, exceto `GET /health`. O servidor e o painel **recusam iniciar** sem `DOMAINHUNTER_API_TOKEN`. Clientes existentes (scripts, integrações) precisam enviar `Authorization: Bearer <token>`; veja [Autenticação da API](#autenticação-da-api).
+
+Antes de iniciar, gere e exporte o token de administração (o mesmo valor para o servidor e o painel):
+
+```bash
+export DOMAINHUNTER_API_TOKEN="$(openssl rand -base64 48)"
+pnpm dev
+```
+
+Só para desenvolvimento local, é possível desligar a autenticação de forma explícita com `DOMAINHUNTER_API_AUTH=disabled` (o servidor registra um aviso bem visível na inicialização). Não existe modo desligado por omissão.
+
+Sem `DOMAINHUNTER_PASSWORD`, o painel usa a senha padrão `domainhunter`; defina uma senha própria antes de permitir acesso de outras pessoas.
 
 ## Configuração
 
@@ -67,9 +78,9 @@ O arquivo [`.env.example`](./.env.example) lista as variáveis disponíveis. Par
 
 | Cenário | Variáveis necessárias |
 | --- | --- |
-| Teste local com valores padrão | Nenhuma |
+| Teste local | `DOMAINHUNTER_API_TOKEN` (ou `DOMAINHUNTER_API_AUTH=disabled`, só em desenvolvimento) |
 | Painel com senha própria | `DOMAINHUNTER_PASSWORD` |
-| Docker Compose | `DOMAINHUNTER_PASSWORD` (obrigatória; o Compose recusa iniciar sem ela) |
+| Docker Compose | `DOMAINHUNTER_PASSWORD` e `DOMAINHUNTER_API_TOKEN` (obrigatórias; o Compose recusa iniciar sem elas) |
 | Alertas por e-mail | `DOMAINHUNTER_NOTIFICATION_EMAIL_TO`, `DOMAINHUNTER_SMTP_HOST` e `DOMAINHUNTER_SMTP_FROM`; usuário e senha se exigidos pelo servidor SMTP |
 
 O servidor e o worker usam o mesmo caminho padrão para o banco local. No Docker Compose, o caminho compartilhado já está configurado. Assim, `DOMAINHUNTER_DB_PATH` só precisa ser definido se você escolher outro local de armazenamento.
@@ -77,6 +88,8 @@ O servidor e o worker usam o mesmo caminho padrão para o banco local. No Docker
 | Variável | Uso |
 | --- | --- |
 | `DOMAINHUNTER_PASSWORD` | Senha do painel; obrigatória no Docker Compose; a sessão expira em 12 horas |
+| `DOMAINHUNTER_API_TOKEN` | Token de administração da API (mínimo 32 caracteres, sem espaços). Obrigatório no servidor e no painel; o painel o envia em `Authorization: Bearer` e ele nunca chega ao navegador. Gere com `openssl rand -base64 48` |
+| `DOMAINHUNTER_API_AUTH` | Único valor aceito: `disabled`, que desliga a autenticação da API (aviso na inicialização). Apenas para desenvolvimento local |
 | `DOMAINHUNTER_DB_PATH` | Caminho do banco SQLite compartilhado pelo servidor e worker |
 | `DOMAINHUNTER_API_URL` | Endereço da API usado pelo painel; padrão `http://127.0.0.1:3000` |
 | `HOST` e `PORT` | Endereço e porta de escuta de cada processo |
@@ -103,10 +116,11 @@ O painel armazena um e-mail de alerta e a antecedência de aviso de expiração.
 ```bash
 cp .env.example .env
 # No arquivo .env, descomente DOMAINHUNTER_PASSWORD e escolha uma senha forte.
+# Defina também DOMAINHUNTER_API_TOKEN (gere com: openssl rand -base64 48).
 docker compose up -d --build
 ```
 
-O Compose inicia painel, API e worker. O painel é publicado somente em `127.0.0.1:6645` por padrão; altere `WEB_PORT` se necessário. Para acesso externo, configure um proxy reverso com HTTPS apontando para essa porta. A API fica na rede interna do Compose. O volume `domainhunter-data` conserva o banco entre reinicializações.
+O Compose inicia painel, API e worker. O painel é publicado somente em `127.0.0.1:6645` por padrão; altere `WEB_PORT` se necessário. Para acesso externo, configure um proxy reverso com HTTPS apontando para essa porta. O Compose exige `DOMAINHUNTER_API_TOKEN` (sem valor padrão) e o repassa ao `server` e ao `web`. A API fica na rede interna do Compose. O volume `domainhunter-data` conserva o banco entre reinicializações.
 
 ## Verificação
 
@@ -116,11 +130,45 @@ bash scripts/verify.sh
 
 O script instala dependências com o lockfile, verifica os tipos em todos os pacotes e executa os testes. A integração contínua roda o mesmo comando em pushes e pull requests.
 
+## Autenticação da API
+
+Todas as rotas exigem `Authorization: Bearer <token>`, exceto `GET /health` (público). O token vai **somente** no cabeçalho: query string e cookies são ignorados. Sem credencial, ou com token inválido, expirado ou revogado, a resposta é sempre a mesma: `401` com `WWW-Authenticate: Bearer` e corpo JSON genérico (não revela o motivo). Escopo insuficiente responde `403`.
+
+- **Token de administração:** `DOMAINHUNTER_API_TOKEN`. Escopo total e o único que gerencia tokens. Gere um forte com `openssl rand -base64 48`. O servidor não sobe sem ele (nem com menos de 32 caracteres).
+- **Tokens de API** (para scripts e integrações), criados com o token de administração ou pela página `/settings/tokens` do painel. Formato `dh_` + 32 bytes aleatórios em base64url, exibido **uma única vez** na criação. O banco guarda só o hash SHA-256, o prefixo (8 primeiros caracteres) e metadados; o token nunca é registrado em logs nem aparece nas listagens. Escopos: `read` (apenas `GET` e `HEAD`) e `write` (todos os métodos de domínio). Tokens do banco nunca acessam as rotas de gestão. Máximo de 50 tokens ativos; `last_used_at` é atualizado no máximo 1 vez por minuto.
+- **Limite de falhas:** 20 falhas de autenticação por minuto por IP de origem (`remoteAddress`) resultam em `429` com `Retry-After`; durante o bloqueio, até credenciais válidas daquele IP são recusadas. Atrás de proxy reverso todas as requisições chegam do mesmo IP; mantenha a API na rede interna.
+- **Painel:** envia o token de administração em todas as chamadas à API; ele existe só no servidor do painel. A página `/settings/tokens` (exige login) lista, cria e revoga tokens; os formulários rejeitam `Origin` diferente de `Host` além do cookie `SameSite=Lax`.
+
+| Método e rota | Função (somente token de administração) |
+| --- | --- |
+| `POST /api-tokens` | Corpo `{ "name": "ci", "scope": "read" \| "write", "expiresInDays": 30 }` (`name` de 1 a 64 caracteres; `expiresInDays` opcional, de 1 a 3650). Responde `201` com o token em claro, uma única vez. `409` ao atingir 50 tokens ativos |
+| `GET /api-tokens` | Lista sem segredo: `id`, `name`, `prefix`, `scope`, `createdAt`, `expiresAt`, `lastUsedAt`, `revokedAt` |
+| `DELETE /api-tokens/:id` | Revoga o token (idempotente; `404` se o id não existe) |
+
+```bash
+export API=http://127.0.0.1:3000
+export ADMIN="$DOMAINHUNTER_API_TOKEN"
+
+# criar um token somente leitura, válido por 90 dias (guarde o campo "token")
+curl -s -X POST "$API/api-tokens" -H "Authorization: Bearer $ADMIN" \
+  -H 'content-type: application/json' \
+  -d '{"name":"relatorio","scope":"read","expiresInDays":90}'
+
+# listar e revogar
+curl -s "$API/api-tokens" -H "Authorization: Bearer $ADMIN"
+curl -s -X DELETE "$API/api-tokens/<id>" -H "Authorization: Bearer $ADMIN"
+
+# usar o token criado
+curl -s "$API/domains" -H "Authorization: Bearer dh_..."
+```
+
+O worker (`automations`) acessa apenas o banco e não usa a API, portanto não precisa do token.
+
 ## API
 
 | Método e rota | Função |
 | --- | --- |
-| `GET /health` | Estado do servidor |
+| `GET /health` | Estado do servidor (público) |
 | `POST /domains` | Cadastra um domínio `.br` e executa a consulta inicial. Um domínio removido anteriormente é reativado (mesmo `id`, monitoramento reiniciado, tags e notas substituídas, histórico de eventos preservado) |
 | `POST /domains/batch` | Cadastra até 200 domínios: corpo `{ "domains": ["a.com.br", ...] }`. Responde 200 com `results`, um item por domínio: `{ domain, status: "created" \| "duplicate" \| "invalid", id?, error? }`. Um item inválido ou duplicado não impede os demais; o cadastro é imediato: as consultas iniciais não rodam na requisição, ficam enfileiradas como jobs `INITIAL` e o worker as executa espaçadas (veja `INITIAL_CHECK_MIN_INTERVAL_MS`), então os domínios aparecem com estado `UNKNOWN` até o worker consultá-los. Domínios removidos são reativados |
 | `POST /domains/import` | Importa a partir do corpo cru (máx. 1 MB) em `text/csv` ou `application/json` (array de strings ou de objetos com `domain`, `priority`, `monitoring_state`, `tags`, `notes`). Mesmo relatório (e mesmo cadastro imediato com consultas enfileiradas) do lote, com `line` para CSV. Veja o formato abaixo |
