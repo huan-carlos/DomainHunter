@@ -4,6 +4,7 @@ import {
   createDatabase,
   defaultDatabasePath,
   migrate,
+  SqliteApiTokenRepository,
   SqliteDomainEventRepository,
   SqliteDomainWatchRepository,
   SqliteNotificationPreferenceRepository,
@@ -20,6 +21,11 @@ import {
   createWhoisClientV1,
 } from "@domainhunter/providers";
 import { createDomainApp, type DomainApp } from "./http/app.ts";
+import {
+  createAuthenticatedApp,
+  resolveAuthConfig,
+  type AuthConfig,
+} from "./http/auth.ts";
 
 export interface LexServerOptions {
   port: number;
@@ -46,14 +52,23 @@ export function createLexServer({
 export function createDefaultApp(options?: {
   databasePath?: string;
   clock?: () => string;
+  /**
+   * Authentication config. Defaults to `resolveAuthConfig(process.env)`, which
+   * throws (fail closed) when `DOMAINHUNTER_API_TOKEN` is missing or weak.
+   */
+  auth?: AuthConfig;
+  /** Receives auth warnings (never a token). Defaults to `console.warn`. */
+  log?: (message: string) => void;
 }): DomainApp {
+  // Resolve auth before opening the database: refuse to start unauthenticated.
+  const auth = options?.auth ?? resolveAuthConfig(process.env, options?.log);
   const db = createDatabase(
     options?.databasePath ??
       process.env.DOMAINHUNTER_DB_PATH ??
       defaultDatabasePath(),
   );
   migrate(db);
-  return createDomainApp({
+  const app = createDomainApp({
     watches: new SqliteDomainWatchRepository(db),
     events: new SqliteDomainEventRepository(db),
     jobs: new SqliteScheduledJobRepository(db),
@@ -71,12 +86,24 @@ export function createDefaultApp(options?: {
     },
     ...(options?.clock != null ? { clock: options.clock } : {}),
   });
+  return createAuthenticatedApp(app, {
+    config: auth,
+    tokens: new SqliteApiTokenRepository(db),
+    ...(options?.clock != null ? { clock: options.clock } : {}),
+    ...(options?.log != null ? { log: options.log } : {}),
+  });
 }
 
 if (import.meta.main) {
   const port = Number(process.env.PORT ?? 3000);
   const host = process.env.HOST ?? "127.0.0.1";
-  const app = createDefaultApp();
+  let app: DomainApp;
+  try {
+    app = createDefaultApp();
+  } catch (error) {
+    console.error(`domainhunter-server: ${error instanceof Error ? error.message : "falha ao iniciar"}`);
+    process.exit(1);
+  }
   const server = createLexServer({ port, host, app });
   console.log(`domainhunter-server listening on http://${host}:${port}`);
   const shutdown = (): void => {
