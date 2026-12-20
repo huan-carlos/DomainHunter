@@ -46,7 +46,7 @@ export function renderSettingsPage(props: SettingsPageProps): string {
     </label>
     <label>
       <span>Antecedências dos avisos de expiração (dias)</span>
-      <input type="text" name="expirationNoticeDays" inputmode="numeric" pattern="[0-9 ,]+" value="${escapeHtml(props.daysValue ?? settings.expirationNoticeDays.join(", "))}" placeholder="90, 30, 7, 2" required />
+      <input type="text" name="expirationNoticeDays" inputmode="numeric" pattern="[0-9 ,]+" value="${escapeHtml(props.daysValue ?? settings.expirationNoticeDaysList.join(", "))}" placeholder="90, 30, 7, 2" required />
       <span class="field-hint">Dias antes da expiração em que você quer ser avisado, separados por vírgula (até 10, sem repetir; RF-021).</span>
     </label>
     <button type="submit" class="button" data-testid="settings-save">Salvar configurações</button>

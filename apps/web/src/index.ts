@@ -588,7 +588,8 @@ export function createWebApp(options: WebAppOptions): WebApp {
               renderSettingsPage({
                 settings: {
                   notificationEmail: notificationEmail || null,
-                  expirationNoticeDays: [],
+                  expirationNoticeDays: 0,
+                  expirationNoticeDaysList: [],
                 },
                 actionBase,
                 value: notificationEmail,
@@ -602,7 +603,7 @@ export function createWebApp(options: WebAppOptions): WebApp {
           try {
             await options.api.saveSettings({
               notificationEmail: notificationEmail || null,
-              expirationNoticeDays,
+              expirationNoticeDaysList: expirationNoticeDays,
             });
             redirect(res, `${actionBase}/settings?notice=saved`);
           } catch (error) {
@@ -616,7 +617,8 @@ export function createWebApp(options: WebAppOptions): WebApp {
               renderSettingsPage({
                 settings: {
                   notificationEmail: notificationEmail || null,
-                  expirationNoticeDays,
+                  expirationNoticeDays: Math.max(...expirationNoticeDays),
+                  expirationNoticeDaysList: expirationNoticeDays,
                 },
                 actionBase,
                 value: notificationEmail,

@@ -128,7 +128,7 @@ function makeApi(overrides: Partial<DomainApiClient> = {}): DomainApiClient {
       return { applied: input.domainIds.length, unknown: [] };
     },
     async getSettings() {
-      return { notificationEmail: null, expirationNoticeDays: [90, 30, 7, 2] };
+      return { notificationEmail: null, expirationNoticeDays: 90, expirationNoticeDaysList: [90, 30, 7, 2] };
     },
     async getCalendar(domainId?: string) {
       return `BEGIN:VCALENDAR\r\nX-TEST:${domainId ?? "all"}\r\nEND:VCALENDAR\r\n`;
@@ -150,7 +150,8 @@ function makeApi(overrides: Partial<DomainApiClient> = {}): DomainApiClient {
     async saveSettings(patch) {
       return {
         notificationEmail: patch.notificationEmail ?? null,
-        expirationNoticeDays: patch.expirationNoticeDays ?? [90, 30, 7, 2],
+        expirationNoticeDays: Math.max(...(patch.expirationNoticeDaysList ?? [90, 30, 7, 2])),
+        expirationNoticeDaysList: patch.expirationNoticeDaysList ?? [90, 30, 7, 2],
       };
     },
     ...overrides,
@@ -700,7 +701,8 @@ describe("settings routes (RF-021, LEX-28)", () => {
     const api = makeApi({
       getSettings: async () => ({
         notificationEmail: "alertas@domainhunter.local",
-        expirationNoticeDays: [30, 7],
+        expirationNoticeDays: 30,
+        expirationNoticeDaysList: [30, 7],
       }),
     });
     const { port, close } = await startApp(api);
@@ -718,19 +720,20 @@ describe("settings routes (RF-021, LEX-28)", () => {
   it("POST /settings saves and redirects", async () => {
     const saved: {
       notificationEmail?: string | null;
-      expirationNoticeDays?: number[];
+      expirationNoticeDaysList?: number[];
     } = {};
     const api = makeApi({
       saveSettings: async (patch: {
         notificationEmail?: string | null;
-        expirationNoticeDays?: number[];
+        expirationNoticeDaysList?: number[];
       }) => {
         saved.notificationEmail = patch.notificationEmail ?? null;
-        if (patch.expirationNoticeDays !== undefined)
-          saved.expirationNoticeDays = patch.expirationNoticeDays;
+        if (patch.expirationNoticeDaysList !== undefined)
+          saved.expirationNoticeDaysList = patch.expirationNoticeDaysList;
         return {
           notificationEmail: saved.notificationEmail,
-          expirationNoticeDays: patch.expirationNoticeDays ?? [90, 30, 7, 2],
+          expirationNoticeDays: Math.max(...(patch.expirationNoticeDaysList ?? [90, 30, 7, 2])),
+        expirationNoticeDaysList: patch.expirationNoticeDaysList ?? [90, 30, 7, 2],
         };
       },
     });
@@ -742,7 +745,7 @@ describe("settings routes (RF-021, LEX-28)", () => {
       });
       assert.equal(status, 303);
       assert.equal(saved.notificationEmail, "alertas@domainhunter.local");
-      assert.deepEqual(saved.expirationNoticeDays, [90, 30, 7]);
+      assert.deepEqual(saved.expirationNoticeDaysList, [90, 30, 7]);
       assert.match(location ?? "", /notice=saved/);
     } finally {
       await close();

@@ -11,7 +11,7 @@ describe("renderSettingsPage", () => {
 
   it("renders the email and antecedent fields from current settings (RF-021)", () => {
     const html = renderSettingsPage({
-      settings: { notificationEmail: "alertas@domainhunter.local", expirationNoticeDays: [30, 7] },
+      settings: { notificationEmail: "alertas@domainhunter.local", expirationNoticeDays: 30, expirationNoticeDaysList: [30, 7] },
       actionBase: "",
     });
     assert.match(html, /E-mail para alertas/);
@@ -23,7 +23,7 @@ describe("renderSettingsPage", () => {
 
   it("renders the form action pointing to the settings route", () => {
     const html = renderSettingsPage({
-      settings: { notificationEmail: null, expirationNoticeDays: [90, 30, 7, 2] },
+      settings: { notificationEmail: null, expirationNoticeDays: 90, expirationNoticeDaysList: [90, 30, 7, 2] },
       actionBase: "/base",
     });
     assert.match(html, /action="\/base\/settings"/);
@@ -31,7 +31,7 @@ describe("renderSettingsPage", () => {
 
   it("renders an error message when provided", () => {
     const html = renderSettingsPage({
-      settings: { notificationEmail: null, expirationNoticeDays: [90, 30, 7, 2] },
+      settings: { notificationEmail: null, expirationNoticeDays: 90, expirationNoticeDaysList: [90, 30, 7, 2] },
       actionBase: "",
       error: "Falha ao salvar",
     });
@@ -41,7 +41,7 @@ describe("renderSettingsPage", () => {
 
   it("prefills the value after a validation error", () => {
     const html = renderSettingsPage({
-      settings: { notificationEmail: null, expirationNoticeDays: [90, 30, 7, 2] },
+      settings: { notificationEmail: null, expirationNoticeDays: 90, expirationNoticeDaysList: [90, 30, 7, 2] },
       actionBase: "",
       value: "email-invalido",
     });

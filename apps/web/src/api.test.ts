@@ -163,11 +163,12 @@ test("getSettings parses the settings payload (RF-021)", async () => {
   const client = createApiClient({
     baseUrl: "http://api.test",
     fetchImpl: async () =>
-      jsonResponse({ notificationEmail: "alertas@exemplo.com.br", expirationNoticeDays: [30, 7] }),
+      jsonResponse({ notificationEmail: "alertas@exemplo.com.br", expirationNoticeDays: 30, expirationNoticeDaysList: [30, 7] }),
   });
   const result = await client.getSettings();
   assert.equal(result.notificationEmail, "alertas@exemplo.com.br");
-  assert.deepEqual(result.expirationNoticeDays, [30, 7]);
+  assert.equal(result.expirationNoticeDays, 30);
+  assert.deepEqual(result.expirationNoticeDaysList, [30, 7]);
 });
 
 test("saveSettings PUTs the settings payload (RF-021)", async () => {
@@ -177,11 +178,12 @@ test("saveSettings PUTs the settings payload (RF-021)", async () => {
     fetchImpl: async (_url, init) => {
       assert.equal(init?.method, "PUT");
       body = JSON.parse(String(init?.body));
-      return jsonResponse({ notificationEmail: "alertas@exemplo.com.br", expirationNoticeDays: [15] });
+      return jsonResponse({ notificationEmail: "alertas@exemplo.com.br", expirationNoticeDays: 15, expirationNoticeDaysList: [15] });
     },
   });
-  const result = await client.saveSettings({ notificationEmail: "alertas@exemplo.com.br", expirationNoticeDays: [15] });
-  assert.deepEqual(result.expirationNoticeDays, [15]);
+  const result = await client.saveSettings({ notificationEmail: "alertas@exemplo.com.br", expirationNoticeDaysList: [15] });
+  assert.deepEqual(result.expirationNoticeDaysList, [15]);
+  assert.deepEqual((body as { expirationNoticeDaysList: number[] }).expirationNoticeDaysList, [15]);
   assert.equal((body as { notificationEmail: string }).notificationEmail, "alertas@exemplo.com.br");
 });
 

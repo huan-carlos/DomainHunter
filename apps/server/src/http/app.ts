@@ -435,14 +435,23 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
   /** Read notification settings (RF-021): alert email + expiration lead time. */
   function handleGetSettings(_req: IncomingMessage, res: ServerResponse): void {
     if (!deps.settings) {
-      sendJson(res, 200, { notificationEmail: null, expirationNoticeDays: [90, 30, 7, 2] });
+      sendJson(res, 200, settingsPayload(null, [...DEFAULT_EXPIRATION_NOTICE_DAYS]));
       return;
     }
     const settings = deps.settings.get();
-    sendJson(res, 200, {
-      notificationEmail: settings.notificationEmail,
-      expirationNoticeDays: settings.expirationNoticeDays,
-    });
+    sendJson(res, 200, settingsPayload(settings.notificationEmail, settings.expirationNoticeDays));
+  }
+
+  /**
+   * Wire shape of the settings. `expirationNoticeDays` stays an integer (the
+   * longest lead time) for older clients; the full list is `expirationNoticeDaysList`.
+   */
+  function settingsPayload(notificationEmail: string | null, list: readonly number[]) {
+    return {
+      notificationEmail,
+      expirationNoticeDays: list.length > 0 ? Math.max(...list) : 0,
+      expirationNoticeDaysList: [...list],
+    };
   }
 
   /** Update notification settings (RF-021). */
@@ -464,7 +473,11 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
       return;
     }
     const notificationEmail = (body as { notificationEmail?: unknown } | undefined)?.notificationEmail;
-    const expirationNoticeDays = (body as { expirationNoticeDays?: unknown } | undefined)?.expirationNoticeDays;
+    const rawDays = body as { expirationNoticeDays?: unknown; expirationNoticeDaysList?: unknown } | undefined;
+    // The list wins when both are sent.
+    const expirationNoticeDays =
+      rawDays?.expirationNoticeDaysList !== undefined ? rawDays.expirationNoticeDaysList : rawDays?.expirationNoticeDays;
+    const daysField = rawDays?.expirationNoticeDaysList !== undefined ? "expirationNoticeDaysList" : "expirationNoticeDays";
 
     if (notificationEmail !== undefined && notificationEmail !== null && typeof notificationEmail !== "string") {
       sendJson(res, 400, { error: "invalid_email", message: "notificationEmail must be a string or null" });
@@ -472,11 +485,14 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
     }
     let noticeDays: number[] | undefined;
     if (expirationNoticeDays !== undefined) {
-      const result = normalizeNoticeDays(expirationNoticeDays);
+      const result =
+        daysField === "expirationNoticeDaysList" && !Array.isArray(expirationNoticeDays)
+          ? ({ ok: false, message: "must be an array" } as const)
+          : normalizeNoticeDays(expirationNoticeDays);
       if (!result.ok) {
         sendJson(res, 400, {
           error: "invalid_expiration_notice_days",
-          message: `expirationNoticeDays invalid: ${result.message}`,
+          message: `${daysField} invalid: ${result.message}`,
         });
         return;
       }
@@ -491,10 +507,7 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
       patch.expirationNoticeDays = noticeDays;
     }
     const settings = deps.settings.update(patch);
-    sendJson(res, 200, {
-      notificationEmail: settings.notificationEmail,
-      expirationNoticeDays: settings.expirationNoticeDays,
-    });
+    sendJson(res, 200, settingsPayload(settings.notificationEmail, settings.expirationNoticeDays));
   }
 
   async function handlePostDomains(req: IncomingMessage, res: ServerResponse): Promise<void> {

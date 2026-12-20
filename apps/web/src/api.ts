@@ -77,7 +77,9 @@ export interface NotificationDto {
 /** Wire shape of notification settings (RF-021). */
 export interface NotificationSettingsDto {
   notificationEmail: string | null;
-  expirationNoticeDays: number[];
+  /** Longest lead time (kept as an integer for older clients). */
+  expirationNoticeDays: number;
+  expirationNoticeDaysList: number[];
 }
 
 /** One cell of the event x channel matrix (`GET /notification-preferences`). */
@@ -179,7 +181,7 @@ export interface DomainApiClient {
     enabled: boolean;
   }): Promise<{ applied: number; unknown: string[] }>;
   getSettings(): Promise<NotificationSettingsDto>;
-  saveSettings(patch: { notificationEmail?: string | null; expirationNoticeDays?: number[] }): Promise<NotificationSettingsDto>;
+  saveSettings(patch: { notificationEmail?: string | null; expirationNoticeDaysList?: number[] }): Promise<NotificationSettingsDto>;
 }
 
 export interface ApiClientOptions {

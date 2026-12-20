@@ -580,7 +580,8 @@ describe("notification settings routes (RF-021, LEX-28)", () => {
       const { status, body } = await getJson(port, "/settings");
       assert.equal(status, 200);
       assert.equal(body.notificationEmail, null);
-      assert.deepEqual(body.expirationNoticeDays, [90, 30, 7, 2]);
+      assert.equal(body.expirationNoticeDays, 90);
+      assert.deepEqual(body.expirationNoticeDaysList, [90, 30, 7, 2]);
     } finally {
       await close();
     }
@@ -598,11 +599,13 @@ describe("notification settings routes (RF-021, LEX-28)", () => {
       });
       assert.equal(status, 200);
       assert.equal(body.notificationEmail, "alertas@domainhunter.local");
-      assert.deepEqual(body.expirationNoticeDays, [60, 30, 7]);
+      assert.equal(body.expirationNoticeDays, 60);
+      assert.deepEqual(body.expirationNoticeDaysList, [60, 30, 7]);
 
       const reread = await getJson(port, "/settings");
       assert.equal(reread.body.notificationEmail, "alertas@domainhunter.local");
-      assert.deepEqual(reread.body.expirationNoticeDays, [60, 30, 7]);
+      assert.equal(reread.body.expirationNoticeDays, 60);
+      assert.deepEqual(reread.body.expirationNoticeDaysList, [60, 30, 7]);
     } finally {
       await close();
     }
@@ -633,7 +636,31 @@ describe("notification settings routes (RF-021, LEX-28)", () => {
     try {
       const { status, body } = await putJson(port, "/settings", { expirationNoticeDays: 30 });
       assert.equal(status, 200);
-      assert.deepEqual(body.expirationNoticeDays, [30]);
+      assert.equal(body.expirationNoticeDays, 30);
+      assert.deepEqual(body.expirationNoticeDaysList, [30]);
+    } finally {
+      await close();
+    }
+  });
+
+  it("PUT /settings accepts expirationNoticeDaysList and lets it win over expirationNoticeDays", async () => {
+    const db = createInMemoryDatabase();
+    migrate(db);
+    const settings = new SqliteNotificationSettingsRepository(db);
+    const { port, close } = await startApp(makeDeps({ settings }));
+    try {
+      const only = await putJson(port, "/settings", { expirationNoticeDaysList: [10, 45] });
+      assert.equal(only.status, 200);
+      assert.equal(only.body.expirationNoticeDays, 45);
+      assert.deepEqual(only.body.expirationNoticeDaysList, [45, 10]);
+
+      const both = await putJson(port, "/settings", { expirationNoticeDays: 99, expirationNoticeDaysList: [20, 5] });
+      assert.equal(both.status, 200);
+      assert.equal(both.body.expirationNoticeDays, 20);
+      assert.deepEqual(both.body.expirationNoticeDaysList, [20, 5]);
+
+      const bad = await putJson(port, "/settings", { expirationNoticeDaysList: 30 });
+      assert.equal(bad.status, 400);
     } finally {
       await close();
     }
