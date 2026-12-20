@@ -300,15 +300,32 @@ class FakeWebhook implements WebhookProvider {
   }
 }
 
-function makeWebhookService(db: DatabaseSync, webhooks: WebhookProvider[], maxAttempts?: number) {
+function makeWebhookService(
+  db: DatabaseSync,
+  webhooks: WebhookProvider[],
+  maxAttempts?: number,
+  clock: () => string = () => FIXED_NOW,
+) {
   return createNotificationService({
     notifications: new SqliteNotificationRepository(db),
     events: new SqliteDomainEventRepository(db),
     watches: new SqliteDomainWatchRepository(db),
     webhooks,
     ...(maxAttempts != null ? { maxAttempts } : {}),
-    clock: () => FIXED_NOW,
+    clock,
   });
+}
+
+/** A clock the test can advance: `at.now = ...` or `at.advance(ms)`. */
+function steppedClock(start = FIXED_NOW) {
+  const state = {
+    now: start,
+    advance(ms: number) {
+      state.now = new Date(Date.parse(state.now) + ms).toISOString();
+    },
+    clock: () => state.now,
+  };
+  return state;
 }
 
 describe("webhook channels", () => {
@@ -361,7 +378,8 @@ describe("webhook channels", () => {
       if (n === 1) throw new WebhookDeliveryError("discord responded with HTTP 503", false);
     });
     const good = new FakeWebhook("telegram");
-    const service = makeWebhookService(db, [bad, good]);
+    const at = steppedClock();
+    const service = makeWebhookService(db, [bad, good], undefined, at.clock);
     service.processEvent(watch, event);
     const first = await service.dispatchPendingWebhooks();
     assert.equal(first.sent, 1);
@@ -371,6 +389,7 @@ describe("webhook channels", () => {
     assert.equal(discord.status, "PENDING");
     assert.equal(discord.attempts, 1);
     assert.match(discord.lastError ?? "", /503/);
+    at.advance(31_000);
     const second = await service.dispatchPendingWebhooks();
     assert.equal(second.sent, 1);
     assert.equal(repo.findByChannel("discord")[0]!.status, "SENT");
@@ -398,10 +417,13 @@ describe("webhook channels", () => {
     const bad = new FakeWebhook("ntfy", () => {
       throw new WebhookDeliveryError("ntfy responded with HTTP 500", false);
     });
-    const service = makeWebhookService(db, [bad], 2);
+    const at = steppedClock();
+    const service = makeWebhookService(db, [bad], 2, at.clock);
     service.processEvent(watch, event);
     await service.dispatchPendingWebhooks();
+    at.advance(60 * 60 * 1000);
     await service.dispatchPendingWebhooks();
+    at.advance(60 * 60 * 1000);
     await service.dispatchPendingWebhooks();
     assert.equal(bad.calls, 2);
     assert.equal(new SqliteNotificationRepository(db).findByChannel("ntfy")[0]!.status, "FAILED");
@@ -476,5 +498,118 @@ describe("webhook dispatch reservation", () => {
     assert.equal(summary.sent, 1);
     assert.equal(ntfy.calls, 1);
     assert.equal(repo.findByChannel("ntfy")[0]!.status, "SENT");
+  });
+});
+
+describe("webhook retry backoff", () => {
+  let db: DatabaseSync;
+
+  beforeEach(() => {
+    db = createInMemoryDatabase();
+    migrate(db);
+  });
+
+  function failing(channel: WebhookChannel, retryAfterMs?: number) {
+    return new FakeWebhook(channel, () => {
+      throw new WebhookDeliveryError(`${channel} responded with HTTP 503`, false, retryAfterMs);
+    });
+  }
+
+  it("creates webhook notifications with max_attempts 5 by default", () => {
+    const { watch, event } = seed(db);
+    const service = makeWebhookService(db, [new FakeWebhook("ntfy")]);
+    service.processEvent(watch, event);
+    assert.equal(new SqliteNotificationRepository(db).findByChannel("ntfy")[0]!.maxAttempts, 5);
+  });
+
+  it("waits 30 s, 2 min and 10 min between retries", async () => {
+    const { watch, event } = seed(db);
+    const bad = failing("ntfy");
+    const at = steppedClock();
+    const service = makeWebhookService(db, [bad], undefined, at.clock);
+    service.processEvent(watch, event);
+    const repo = new SqliteNotificationRepository(db);
+
+    const expectedDelays = [30_000, 120_000, 600_000, 600_000];
+    for (const [i, delay] of expectedDelays.entries()) {
+      const before = bad.calls;
+      await service.dispatchPendingWebhooks();
+      assert.equal(bad.calls, before + 1, `attempt ${i + 1} sent`);
+      const row = repo.findByChannel("ntfy")[0]!;
+      assert.equal(row.status, "PENDING");
+      assert.equal(row.nextAttemptAt, new Date(Date.parse(at.now) + delay).toISOString());
+      // Not due yet: the next tick leaves it alone.
+      at.advance(delay - 1);
+      await service.dispatchPendingWebhooks();
+      assert.equal(bad.calls, before + 1, "still waiting");
+      at.advance(1);
+    }
+    await service.dispatchPendingWebhooks();
+    const row = repo.findByChannel("ntfy")[0]!;
+    assert.equal(row.status, "FAILED");
+    assert.equal(row.attempts, 5);
+    assert.equal(bad.calls, 5);
+  });
+
+  it("survives an outage longer than the old 15 s window", async () => {
+    const { watch, event } = seed(db);
+    let up = false;
+    const flaky = new FakeWebhook("ntfy", () => {
+      if (!up) throw new WebhookDeliveryError("ntfy request failed: network error", false);
+    });
+    const at = steppedClock();
+    const service = makeWebhookService(db, [flaky], undefined, at.clock);
+    service.processEvent(watch, event);
+    await service.dispatchPendingWebhooks();
+    for (let i = 0; i < 5; i++) {
+      at.advance(5_000);
+      await service.dispatchPendingWebhooks(); // 5 s ticks inside the backoff: no attempt
+    }
+    assert.equal(flaky.calls, 1);
+    up = true;
+    at.advance(6_000);
+    const summary = await service.dispatchPendingWebhooks();
+    assert.equal(summary.sent, 1);
+  });
+
+  it("respects Retry-After when it is longer than the backoff", async () => {
+    const { watch, event } = seed(db);
+    const at = steppedClock();
+    const service = makeWebhookService(db, [failing("ntfy", 300_000)], undefined, at.clock);
+    service.processEvent(watch, event);
+    await service.dispatchPendingWebhooks();
+    const row = new SqliteNotificationRepository(db).findByChannel("ntfy")[0]!;
+    assert.equal(row.nextAttemptAt, new Date(Date.parse(FIXED_NOW) + 300_000).toISOString());
+  });
+
+  it("keeps the backoff when Retry-After is shorter", async () => {
+    const { watch, event } = seed(db);
+    const service = makeWebhookService(db, [failing("ntfy", 1_000)]);
+    service.processEvent(watch, event);
+    await service.dispatchPendingWebhooks();
+    const row = new SqliteNotificationRepository(db).findByChannel("ntfy")[0]!;
+    assert.equal(row.nextAttemptAt, new Date(Date.parse(FIXED_NOW) + 30_000).toISOString());
+  });
+
+  it("caps Retry-After at one hour", async () => {
+    const { watch, event } = seed(db);
+    const service = makeWebhookService(db, [failing("ntfy", 10 * 3_600_000)]);
+    service.processEvent(watch, event);
+    await service.dispatchPendingWebhooks();
+    const row = new SqliteNotificationRepository(db).findByChannel("ntfy")[0]!;
+    assert.equal(row.nextAttemptAt, new Date(Date.parse(FIXED_NOW) + 3_600_000).toISOString());
+  });
+
+  it("keeps 4xx (except 429) definitive without scheduling a retry", async () => {
+    const { watch, event } = seed(db);
+    const bad = new FakeWebhook("ntfy", () => {
+      throw new WebhookDeliveryError("ntfy responded with HTTP 403", true);
+    });
+    const service = makeWebhookService(db, [bad]);
+    service.processEvent(watch, event);
+    await service.dispatchPendingWebhooks();
+    const row = new SqliteNotificationRepository(db).findByChannel("ntfy")[0]!;
+    assert.equal(row.status, "FAILED");
+    assert.equal(row.nextAttemptAt, null);
   });
 });

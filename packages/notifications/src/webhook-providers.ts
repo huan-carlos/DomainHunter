@@ -37,12 +37,32 @@ export interface WebhookProvider {
 
 export const WEBHOOK_TIMEOUT_MS = 10_000;
 
+/** Longest wait a server's Retry-After can impose on us (1 hour). */
+export const MAX_RETRY_AFTER_MS = 60 * 60 * 1000;
+
+/**
+ * Parse a Retry-After header (delay-seconds or HTTP date) into milliseconds
+ * from `nowMs`, capped at one hour. Returns undefined when absent/invalid.
+ */
+export function parseRetryAfter(value: string | null | undefined, nowMs: number = Date.now()): number | undefined {
+  if (value == null) return undefined;
+  const text = value.trim();
+  if (text.length === 0) return undefined;
+  if (/^\d+$/.test(text)) return Math.min(Number(text) * 1000, MAX_RETRY_AFTER_MS);
+  const at = /[a-z]/i.test(text) ? Date.parse(text) : Number.NaN;
+  if (Number.isNaN(at)) return undefined;
+  return Math.min(Math.max(at - nowMs, 0), MAX_RETRY_AFTER_MS);
+}
+
 export class WebhookDeliveryError extends Error {
   readonly permanent: boolean;
-  constructor(message: string, permanent: boolean) {
+  /** Server-requested wait before the next attempt (Retry-After), already capped. */
+  readonly retryAfterMs: number | undefined;
+  constructor(message: string, permanent: boolean, retryAfterMs?: number) {
     super(message);
     this.name = "WebhookDeliveryError";
     this.permanent = permanent;
+    this.retryAfterMs = retryAfterMs;
   }
 }
 
@@ -86,7 +106,11 @@ async function postJson(options: PostOptions): Promise<void> {
   if (response.ok) return;
   const status = response.status;
   const permanent = status >= 400 && status < 500 && status !== 429;
-  throw new WebhookDeliveryError(`${options.channel} responded with HTTP ${status}`, permanent);
+  throw new WebhookDeliveryError(
+    `${options.channel} responded with HTTP ${status}`,
+    permanent,
+    permanent ? undefined : parseRetryAfter(response.headers.get("retry-after")),
+  );
 }
 
 function stripTrailingSlashes(url: string): string {

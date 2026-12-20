@@ -9,6 +9,7 @@ import {
   TelegramProvider,
   WebhookDeliveryError,
   maskSecrets,
+  parseRetryAfter,
   webhookProvidersFromEnv,
   type WebhookMessage,
 } from "./webhook-providers.ts";
@@ -175,6 +176,17 @@ describe("error classification and masking", () => {
     }
   });
 
+  it("exposes Retry-After (seconds) from a 429 as retryAfterMs", async () => {
+    respond = (res) => {
+      res.writeHead(429, { "retry-after": "120" });
+      res.end();
+    };
+    await assert.rejects(
+      new NtfyProvider({ url: base, topic: "t" }).send(message()),
+      (e: unknown) => e instanceof WebhookDeliveryError && e.permanent === false && e.retryAfterMs === 120_000,
+    );
+  });
+
   it("times out as a retryable failure", async () => {
     respond = () => {
       /* never answer */
@@ -258,5 +270,30 @@ describe("webhookProvidersFromEnv", () => {
   it("apprise accepts APPRISE_KEY instead of APPRISE_URLS", () => {
     const providers = webhookProvidersFromEnv({ APPRISE_API_URL: "http://a", APPRISE_KEY: "k" });
     assert.deepEqual(providers.map((p) => p.channel), ["apprise"]);
+  });
+});
+
+describe("parseRetryAfter", () => {
+  const NOW = Date.parse("2026-08-11T12:00:00.000Z");
+
+  it("reads delay-seconds", () => {
+    assert.equal(parseRetryAfter("30", NOW), 30_000);
+    assert.equal(parseRetryAfter(" 0 ", NOW), 0);
+  });
+
+  it("reads an HTTP date relative to now", () => {
+    assert.equal(parseRetryAfter("Tue, 11 Aug 2026 12:05:00 GMT", NOW), 300_000);
+    assert.equal(parseRetryAfter("Tue, 11 Aug 2026 11:00:00 GMT", NOW), 0);
+  });
+
+  it("caps at one hour", () => {
+    assert.equal(parseRetryAfter("86400", NOW), 3_600_000);
+    assert.equal(parseRetryAfter("Wed, 12 Aug 2026 12:00:00 GMT", NOW), 3_600_000);
+  });
+
+  it("ignores missing or invalid values", () => {
+    assert.equal(parseRetryAfter(null, NOW), undefined);
+    assert.equal(parseRetryAfter("soon", NOW), undefined);
+    assert.equal(parseRetryAfter("-5", NOW), undefined);
   });
 });

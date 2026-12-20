@@ -30,7 +30,7 @@ import type {
 import { computeDedupKey } from "./dedup.ts";
 import type { EmailProvider } from "./email-provider.ts";
 import { renderNotificationEmail, renderNotificationMessage } from "./template.ts";
-import { WebhookDeliveryError, type WebhookProvider } from "./webhook-providers.ts";
+import { MAX_RETRY_AFTER_MS, WEBHOOK_CHANNELS, WebhookDeliveryError, type WebhookProvider } from "./webhook-providers.ts";
 
 export interface NotificationServiceDeps {
   notifications: NotificationRepository;
@@ -52,6 +52,8 @@ export interface NotificationServiceDeps {
   clock?: () => string;
   /** Max delivery attempts for an email notification (default 3). */
   maxAttempts?: number;
+  /** Max delivery attempts for a webhook notification (default `maxAttempts` when set, else 5). */
+  webhookMaxAttempts?: number;
   /** How long a SENDING reservation lives before it is considered abandoned (default 5 min). */
   sendingTimeoutMs?: number;
   /** Dedup bucket width in ms (default 1 hour, plan §5). */
@@ -102,9 +104,19 @@ function noticeInfo(event: DomainEvent): { noticeDays?: number; expirationAt?: s
   }
 }
 
+/** Wait before retrying a webhook after its Nth failed attempt: 30 s, 2 min, then 10 min. */
+export const WEBHOOK_BACKOFF_MS: readonly number[] = [30_000, 120_000, 600_000];
+
+export function webhookBackoffMs(attempts: number): number {
+  return WEBHOOK_BACKOFF_MS[Math.min(Math.max(attempts, 1), WEBHOOK_BACKOFF_MS.length) - 1]!;
+}
+
+const WEBHOOK_CHANNEL_SET: ReadonlySet<string> = new Set(WEBHOOK_CHANNELS);
+
 export function createNotificationService(deps: NotificationServiceDeps): NotificationService {
   const clock = deps.clock ?? (() => new Date().toISOString());
   const maxAttempts = deps.maxAttempts ?? 3;
+  const webhookMaxAttempts = deps.webhookMaxAttempts ?? deps.maxAttempts ?? 5;
   const sendingTimeoutMs = deps.sendingTimeoutMs ?? 5 * 60 * 1000;
   const bucketMs = deps.dedupBucketMs ?? 60 * 60 * 1000;
   const webhooks = deps.webhooks ?? [];
@@ -135,7 +147,7 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
       dedupKey,
       status: isDashboard ? "SENT" : "PENDING",
       attempts: 0,
-      maxAttempts,
+      maxAttempts: WEBHOOK_CHANNEL_SET.has(channel) ? webhookMaxAttempts : maxAttempts,
       lastError: null,
       sentAt: isDashboard ? createdAt : null,
     });
@@ -233,10 +245,19 @@ export function createNotificationService(deps: NotificationServiceDeps): Notifi
         const attempts = notification.attempts;
         const permanent = error instanceof WebhookDeliveryError && error.permanent;
         const failed = permanent || attempts >= notification.maxAttempts;
+        // Webhooks back off (30 s, 2 min, 10 min) and honour Retry-After;
+        // email keeps its immediate retry.
+        let nextAttemptAt: string | null = null;
+        if (!failed && WEBHOOK_CHANNEL_SET.has(channel)) {
+          const retryAfter = error instanceof WebhookDeliveryError ? Math.min(error.retryAfterMs ?? 0, MAX_RETRY_AFTER_MS) : 0;
+          const delay = Math.max(webhookBackoffMs(attempts), retryAfter);
+          nextAttemptAt = new Date(Date.parse(clock()) + delay).toISOString();
+        }
         deps.notifications.update(notification.id, {
           attempts,
           lastError: message,
           lockedAt: null,
+          nextAttemptAt,
           status: failed ? "FAILED" : "PENDING",
         });
         summary.failed += failed ? 1 : 0;
