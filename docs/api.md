@@ -1,0 +1,87 @@
+# Referência da API
+
+Base: `http://127.0.0.1:3000` (local) ou a rede interna do Compose. Respostas em JSON, exceto exportações e calendário.
+
+## Autenticação e escopos
+
+Toda rota exige `Authorization: Bearer <token>`, exceto `GET /health`. Query string e cookies são ignorados.
+
+| Credencial | Alcance |
+| --- | --- |
+| Token de administração (`DOMAINHUNTER_API_TOKEN`) | Tudo, inclusive `/api-tokens` |
+| Token `dh_…` com escopo `write` | Todas as rotas de domínio, notificações e configurações (GET, POST, PUT, PATCH, DELETE) |
+| Token `dh_…` com escopo `read` | Somente `GET` e `HEAD` |
+
+Códigos: `401` (ausente, inválido, expirado ou revogado, sempre com a mesma resposta), `403` (escopo insuficiente), `429` (mais de 20 falhas por minuto no IP, com `Retry-After`). Detalhes e exemplos de `curl` no [README](../README.md#autenticação-da-api).
+
+## Rotas
+
+Legenda de escopo: **R** leitura, **W** escrita, **A** administração.
+
+### Saúde
+
+| Rota | Escopo | Função |
+| --- | --- | --- |
+| `GET /health` | público | Estado do servidor |
+
+### Domínios
+
+| Rota | Escopo | Função |
+| --- | --- | --- |
+| `POST /domains` | W | Cadastra e consulta; reativa domínio removido |
+| `POST /domains/batch` | W | Até 200 domínios; relatório por item (`created`, `duplicate`, `invalid`) |
+| `POST /domains/import` | W | CSV ou JSON, até 1 MB |
+| `GET /domains/export?format=csv\|json` | R | Exportação reimportável |
+| `GET /domains` | R | Lista com filtros `q`, `tag`, `status`, `priority`, `monitoringState` e ordenação `sort` e `order` |
+| `GET /domains/:id` | R | Um domínio |
+| `PATCH /domains/:id` | W | `monitoringState`, `tags`, `notes` |
+| `DELETE /domains/:id` | W | Remove o acompanhamento |
+| `GET /domains/:id/timeline` | R | Eventos do domínio |
+| `POST /domains/:id/check` | W | Enfileira consulta manual |
+| `GET /tags` | R | Tags em uso com contagem |
+| `GET /stats` | R | Dados do dashboard |
+| `GET /calendar.ics` | R | iCalendar; `?domain=<id>` para um domínio |
+
+### Notificações e preferências
+
+| Rota | Escopo | Função |
+| --- | --- | --- |
+| `GET /notifications` | R | Notificações do painel |
+| `GET /domains/:id/notifications` | R | Notificações de um domínio |
+| `POST /notifications/:id/read` | W | Marca como lida |
+| `POST /notifications/clear` | W | Limpa notificações |
+| `GET /notification-preferences` | R | Preferências globais |
+| `PUT /notification-preferences` | W | Substitui as regras globais |
+| `POST /notification-preferences/bulk` | W | Uma regra para até 500 domínios |
+| `GET /domains/:id/notification-preferences` | R | Valores efetivos do domínio |
+| `PUT /domains/:id/notification-preferences` | W | Substitui as sobrescritas do domínio |
+| `DELETE /domains/:id/notification-preferences` | W | Volta a herdar o padrão global |
+
+### Configurações
+
+| Rota | Escopo | Função |
+| --- | --- | --- |
+| `GET /settings` | R | E-mail e antecedências dos avisos |
+| `PUT /settings` | W | Atualiza `expirationNoticeDaysList` (1 a 10 inteiros positivos, sem repetição) |
+
+### Tokens
+
+| Rota | Escopo | Função |
+| --- | --- | --- |
+| `POST /api-tokens` | A | Cria token (`name`, `scope`, `expiresInDays`); o segredo aparece uma vez |
+| `GET /api-tokens` | A | Lista sem segredos |
+| `DELETE /api-tokens/:id` | A | Revoga (idempotente) |
+
+## Corpos e formatos
+
+- **Lote:** `{ "domains": ["a.com.br", "b.com.br"] }`.
+- **Preferência:** `{ "preferences": [{ "eventType": "DOMAIN_AVAILABLE", "channel": "email", "enabled": true }] }`.
+- **Preferência em lote:** `{ "domainIds": [1, 2], "eventType": "...", "channel": "...", "enabled": false }`.
+- **Tipos de evento:** `DOMAIN_CREATED_MONITOR`, `DOMAIN_STATUS_CHANGED`, `DOMAIN_RENEWED`, `DOMAIN_EXPIRATION_CHANGED`, `DOMAIN_APPROACHING_EXPIRATION`, `DOMAIN_POST_EXPIRATION`, `DOMAIN_RELEASE_DETECTED`, `DOMAIN_ENTERED_RELEASE`, `CANDIDATURE_WINDOW_OPEN`, `CANDIDATURE_WINDOW_CLOSED`, `COMPETITIVE_PROCESS_DETECTED`, `RELEASE_RESULT_PUBLISHED`, `DOMAIN_AVAILABLE`, `DOMAIN_UNAVAILABLE`, `CHECK_FAILED` e os de liberação `EXPIRATION_APPROACHING`, `RELEASE_DETECTED`, `RELEASE_CANDIDATURE_OPEN`, `RELEASE_COMPETITIVE`, `RELEASE_CLOSED`.
+- **Canais:** `dashboard`, `email`, `ntfy`, `discord`, `telegram`, `apprise` (só os ativos na instância aparecem nas respostas).
+- **CSV:** colunas e regras em [Formato do CSV](../README.md#formato-do-csv-de-importação-e-exportação).
+- **Herança de alertas:** [regra de herança](../README.md#regra-de-herança-dos-alertas).
+
+## Rotas do painel
+
+O painel (`apps/web`) usa cookie de sessão obtido em `/login`. Páginas: `/` (dashboard), `/domains`, `/domains/new`, `/domains/import`, `/domains/export`, `/domains/:id`, `/notifications`, `/notifications/preferences`, `/settings` e `/settings/tokens`, além de `/calendar.ics`. As ações (consultar, pausar, editar tags e notas, preferências, remover, revogar token) são formulários `POST` nas mesmas páginas.

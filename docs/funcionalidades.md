@@ -1,0 +1,67 @@
+# Funcionalidades
+
+Visão geral do que o DomainHunter faz hoje. Para detalhes de cada rota, veja a [referência da API](./api.md); para variáveis de ambiente, a [configuração](./configuracao.md).
+
+## 1. Cadastro e consulta de domínios `.br`
+
+- **Cadastro individual** (`POST /domains` ou painel `/domains/new`): valida e normaliza o nome, consulta WHOIS, RDAP e ISAVAIL do Registro.br e grava o estado observado.
+- **Cadastro em lote** (até 200 domínios) e **importação** de CSV ou JSON (até 1 MB). O cadastro é imediato; as consultas iniciais ficam enfileiradas e o worker as executa espaçadas (`INITIAL_CHECK_MIN_INTERVAL_MS`), pausando quando uma fonte responde `RATE_LIMIT`.
+- **Reativação:** cadastrar de novo um domínio removido o reativa (mesmo `id`, histórico preservado).
+- **Exportação** em CSV ou JSON, reimportável sem perdas (inclui tags, notas e prioridade manual). Células com `=`, `+`, `-`, `@`, TAB ou CR recebem proteção contra injeção de fórmulas.
+- **Regra de ouro:** a disponibilidade só é confirmada por uma resposta válida do ISAVAIL. Erros de consulta preservam o último estado confirmado.
+
+## 2. Estados, fases e frequência de consulta
+
+Os estados vêm de uma máquina de estados pura (`packages/domain-core/src/state-machine`):
+
+`REGISTERED` → `EXPIRATION_APPROACHING` → `POST_EXPIRATION_MONITORING` → `RELEASE_PENDING` → `RELEASE_PROCESS` / `COMPETITIVE_RELEASE` → `AVAILABLE`, além de `RENEWED`, `UNKNOWN`, `CHECK_FAILED` e `MONITORING_STOPPED`.
+
+A frequência de consulta se adapta à fase:
+
+| Fase | Situação | Frequência |
+| --- | --- | --- |
+| A | Longo prazo (vence em mais de 45 dias) | 1 vez ao dia |
+| B | Pré-expiração (45 dias ou menos) | 4 vezes ao dia |
+| C | Pós-expiração | 8 vezes ao dia |
+| D | Processo de liberação | 1 vez por hora |
+| E | Disponível | em espera |
+
+A prioridade (`CRITICAL`, `HIGH`, `MEDIUM`, `LOW`) é calculada pelo estado, ou **fixada manualmente** pelo usuário (`priority_manual`), caso em que deixa de ser recalculada.
+
+## 3. Liberação de domínios (drop catching)
+
+O worker varre as listas oficiais de liberação, candidaturas e competição, e gera eventos como `DOMAIN_RELEASE_DETECTED`, `CANDIDATURE_WINDOW_OPEN`, `COMPETITIVE_PROCESS_DETECTED` e `RELEASE_RESULT_PUBLISHED`. Veja também os READMEs de `packages/providers/src/whois` e `packages/providers/src/isavail`.
+
+## 4. Organização: tags, notas, busca e filtros
+
+- Até 10 tags por domínio (1 a 32 caracteres: letras, números, hífen e underscore, em minúsculas) e notas de até 2000 caracteres.
+- Lista com busca (domínio ou notas), filtros por estado, prioridade, monitoramento e tag, e ordenação por domínio, expiração, próxima consulta ou criação. Filtros ficam na URL.
+- Pausar e reativar o acompanhamento, consulta manual e remoção.
+
+## 5. Dashboard de estatísticas
+
+A página inicial do painel (`/`) e `GET /stats` mostram totais, distribuição por estado, fase, prioridade e tag, próximas expirações e liberações, expirações por mês (12 meses) e atividade dos últimos 30 dias. Os gráficos são SVG gerado no servidor, sem JavaScript de terceiros.
+
+## 6. Notificações
+
+- **Canais:** painel (sempre ativo), e-mail (SMTP), ntfy, Discord, Telegram e Apprise. Cada canal só aparece quando suas variáveis estão configuradas.
+- **Avisos de expiração em várias antecedências** (padrão 90, 30, 7 e 2 dias; de 1 a 10 valores configuráveis).
+- **Preferências por evento e canal**, com padrão global e sobrescritas por domínio, aplicação em lote (até 500 domínios) e trava: o painel nunca é silenciado para eventos `CRITICAL` e `HIGH`. A regra de herança está no [README](../README.md#regra-de-herança-dos-alertas).
+- **Entrega confiável:** deduplicação por domínio, evento e data; reserva atômica antes do envio (sem duplicidade entre ciclos do worker, recuperação após 5 min); novas tentativas com espera crescente (30 s, 2 min, 10 min) respeitando `Retry-After`; falha de um canal não afeta os outros. Segredos nunca entram nas mensagens de erro.
+
+## 7. Calendário (iCal)
+
+`GET /calendar.ics` (e `/calendar.ics` no painel) exporta eventos de dia inteiro para expirações (com alarmes nas antecedências configuradas) e janelas de liberação, no fuso America/Sao_Paulo. Use `?domain=<id>` para um domínio.
+
+## 8. Segurança
+
+- **Painel:** login por senha (`DOMAINHUNTER_PASSWORD`), sessão de 12 h em cookie `SameSite=Lax`; formulários sensíveis rejeitam `Origin` diferente de `Host`; todo texto de usuário é escapado.
+- **API:** autenticação Bearer em todas as rotas exceto `GET /health`. Token de administração (`DOMAINHUNTER_API_TOKEN`, mínimo 32 caracteres) e tokens `dh_…` com escopo `read` ou `write`, expiração opcional e revogação. O banco guarda só o hash SHA-256. Falha fechada: sem token configurado, o servidor não sobe.
+- **Limitador de falhas:** 20 tokens inválidos por minuto por IP resultam em `429`; credencial válida sempre passa. `DOMAINHUNTER_TRUST_PROXY` só deve ser ligado atrás de proxy confiável.
+- Gestão de tokens no painel em `/settings/tokens`.
+
+## 9. Operação
+
+- Migrações versionadas do banco (`PRAGMA user_version`, v1 a v7); veja a [arquitetura](./arquitetura.md#banco-de-dados).
+- Docker Compose com `server`, `web` e `automations`, volume persistente para o SQLite e painel publicado apenas em `127.0.0.1`.
+- CI executa `bash scripts/verify.sh` (lockfile, tipos e testes) em pushes e pull requests.
