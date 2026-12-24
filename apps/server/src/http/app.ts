@@ -24,6 +24,8 @@
  *   POST /domains/:id/check  — manual immediate check (enqueue job, RF-027)
  *   PATCH /domains/:id       — pause/resume monitoring (RF-022), tags and notes
  *   DELETE /domains/:id      — stop/remove monitoring (RF-023)
+ *   GET/PUT /app-settings    — configurações editáveis pela tela (valor, origem, padrão); PUT é atômico
+ *   POST /app-settings/test-email — envia um e-mail de teste (202; 409 sem SMTP/destinatário; 502 se o envio falhar)
  *   POST /digest/send        — pede o envio imediato do resumo semanal (202; 409 sem e-mail)
  *   GET  /calendar.ics       — iCalendar export (optional ?domain=<id>)
  *   GET  /events.rss         — feed RSS 2.0 dos 50 eventos notificáveis mais recentes (?domain=<id>)
@@ -39,6 +41,9 @@ import {
   type DomainEventRepository,
   type DomainWatch,
   type DomainWatchRepository,
+  type AppSecretStatus,
+  type AppSettingView,
+  type ApplyAppSettingsResult,
   type MonitoringState,
   type Notification,
   type NotificationChannel,
@@ -122,8 +127,10 @@ export interface DomainAppDeps {
   eventFeed?: EventFeedRepository;
   /** Contagens agregadas para `GET /metrics`. */
   metrics?: MetricsRepository;
-  /** URL pública do painel (`DOMAINHUNTER_PUBLIC_URL`); base dos links do feed. */
-  publicUrl?: string;
+  /** URL pública do painel (`DOMAINHUNTER_PUBLIC_URL`); base dos links do feed. Função: relida a cada requisição. */
+  publicUrl?: string | (() => string | undefined);
+  /** Configurações editáveis pela tela (`/app-settings`). */
+  appSettings?: AppSettingsApi;
   /** Versão exposta em `domainhunter_build_info`. */
   version?: string;
   /** Release processes, used by the calendar export. */
@@ -139,6 +146,18 @@ export interface DomainAppDeps {
   frequencies?: Partial<Record<MonitoringPhase, PhaseFrequency>>;
   /** Pre-expiration window for phase B derivation (defaults to 45 days). */
   approachingWindowMs?: number;
+}
+
+export type TestEmailOutcome =
+  | { status: "sent" }
+  | { status: "incomplete" }
+  | { status: "failed"; message: string };
+
+export interface AppSettingsApi {
+  list(): AppSettingView[];
+  secrets(): AppSecretStatus[];
+  apply(patch: Record<string, unknown>): ApplyAppSettingsResult;
+  sendTestEmail(): Promise<TestEmailOutcome>;
 }
 
 export interface DomainApp {
@@ -486,6 +505,79 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
     }
     const request = deps.digests.requestManual(deps.clock?.() ?? new Date().toISOString());
     sendJson(res, 202, { status: "queued", requestId: request.id });
+  }
+
+  function appSettingsPayload(api: AppSettingsApi): Record<string, unknown> {
+    return { settings: api.list(), secrets: api.secrets() };
+  }
+
+  /** GET /app-settings: cada chave com valor efetivo, origem e padrão; segredos só como configurado/não. */
+  function handleGetAppSettings(res: ServerResponse): void {
+    if (!deps.appSettings) {
+      sendJson(res, 501, { error: "app_settings_unavailable" });
+      return;
+    }
+    sendJson(res, 200, appSettingsPayload(deps.appSettings));
+  }
+
+  /** PUT /app-settings: `{ settings: { chave: valor | null } }`, tudo ou nada. */
+  async function handlePutAppSettings(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const api = deps.appSettings;
+    if (!api) {
+      sendJson(res, 501, { error: "app_settings_unavailable" });
+      return;
+    }
+    let body: unknown;
+    try {
+      body = await readJsonBody(req);
+    } catch (error) {
+      const code = (error as { code?: string }).code;
+      if (code === "BODY_TOO_LARGE") sendJson(res, 413, { error: "body_too_large" });
+      else sendJson(res, 400, { error: "invalid_json" });
+      return;
+    }
+    const patch = (body as { settings?: unknown } | undefined)?.settings;
+    if (patch == null || typeof patch !== "object" || Array.isArray(patch)) {
+      sendJson(res, 400, {
+        error: "invalid_settings",
+        message: "Envie { settings: { chave: valor | null } }.",
+        errors: {},
+      });
+      return;
+    }
+    const result = api.apply(patch as Record<string, unknown>);
+    if (!result.ok) {
+      sendJson(res, 400, {
+        error: "invalid_settings",
+        message: Object.values(result.errors).join(" "),
+        errors: result.errors,
+      });
+      return;
+    }
+    // Só os nomes das chaves vão para o log, nunca os valores.
+    if (result.changed.length > 0) console.info(`configurações alteradas: ${result.changed.join(", ")}`);
+    sendJson(res, 200, { ...appSettingsPayload(api), changed: result.changed });
+  }
+
+  /** POST /app-settings/test-email: envia um e-mail de teste ao destinatário configurado. */
+  async function handlePostTestEmail(res: ServerResponse): Promise<void> {
+    if (!deps.appSettings) {
+      sendJson(res, 501, { error: "app_settings_unavailable" });
+      return;
+    }
+    const outcome = await deps.appSettings.sendTestEmail();
+    if (outcome.status === "incomplete") {
+      sendJson(res, 409, {
+        error: "email_not_configured",
+        message: "Informe o servidor SMTP e o destinatário para enviar o e-mail de teste.",
+      });
+      return;
+    }
+    if (outcome.status === "failed") {
+      sendJson(res, 502, { error: "email_send_failed", message: outcome.message });
+      return;
+    }
+    sendJson(res, 202, { status: "sent" });
   }
 
   /** Read notification settings (RF-021): alert email + expiration lead time. */
@@ -1053,7 +1145,7 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
       }) ?? [];
     const body = generateRss({
       events,
-      baseUrl: deps.publicUrl ?? null,
+      baseUrl: (typeof deps.publicUrl === "function" ? deps.publicUrl() : deps.publicUrl) ?? null,
       domain,
       now: deps.clock?.() ?? new Date().toISOString(),
     });
@@ -1231,6 +1323,21 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
 
         if (method === "POST" && path === "/digest/send") {
           handlePostDigestSend(res);
+          return;
+        }
+
+        if (path === "/app-settings" && method === "GET") {
+          handleGetAppSettings(res);
+          return;
+        }
+
+        if (path === "/app-settings" && method === "PUT") {
+          await handlePutAppSettings(req, res);
+          return;
+        }
+
+        if (path === "/app-settings/test-email" && method === "POST") {
+          await handlePostTestEmail(res);
           return;
         }
 

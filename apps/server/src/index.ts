@@ -3,6 +3,7 @@ import {
   activeChannelsFromEnv,
   digestEmailConfigured,
   dnsMonitorFromEnv,
+  effectiveEnv,
   sslMonitorFromEnv,
   SqliteSslSnapshotRepository,
   createDatabase,
@@ -30,6 +31,7 @@ import {
   createWhoisClientV1,
 } from "@domainhunter/providers";
 import { createDomainApp, type DomainApp } from "./http/app.ts";
+import { createAppSettingsApi } from "./app-settings-api.ts";
 import {
   createAuthenticatedApp,
   resolveAuthConfig,
@@ -77,14 +79,16 @@ export function createDefaultApp(options?: {
       defaultDatabasePath(),
   );
   migrate(db);
+  /** Ambiente efetivo, relido a cada requisição: valores salvos na tela > variáveis > padrão. */
+  const env = (): NodeJS.ProcessEnv => effectiveEnv(db, process.env);
   const app = createDomainApp({
     watches: new SqliteDomainWatchRepository(db),
     events: new SqliteDomainEventRepository(db),
     snapshots: new SqliteDomainSnapshotRepository(db),
     dnsSnapshots: new SqliteDnsSnapshotRepository(db),
-    dnsMonitor: () => dnsMonitorFromEnv(process.env),
+    dnsMonitor: () => dnsMonitorFromEnv(env()),
     sslSnapshots: new SqliteSslSnapshotRepository(db),
-    sslMonitor: () => sslMonitorFromEnv(process.env),
+    sslMonitor: () => sslMonitorFromEnv(env()),
     jobs: new SqliteScheduledJobRepository(db),
     notifications: new SqliteNotificationRepository(db),
     settings: new SqliteNotificationSettingsRepository(db),
@@ -92,15 +96,17 @@ export function createDefaultApp(options?: {
     tags: new SqliteTagRepository(db),
     stats: new SqliteStatsRepository(db),
     preferences: new SqliteNotificationPreferenceRepository(db),
-    activeChannels: () => activeChannelsFromEnv(process.env),
+    activeChannels: () => activeChannelsFromEnv(env()),
     eventFeed: new SqliteEventFeedRepository(db),
     metrics: new SqliteMetricsRepository(db),
-    ...(process.env.DOMAINHUNTER_PUBLIC_URL != null && process.env.DOMAINHUNTER_PUBLIC_URL !== ""
-      ? { publicUrl: process.env.DOMAINHUNTER_PUBLIC_URL }
-      : {}),
+    publicUrl: () => {
+      const url = env().DOMAINHUNTER_PUBLIC_URL;
+      return url != null && url !== "" ? url : undefined;
+    },
+    appSettings: createAppSettingsApi({ db, env: process.env }),
     version: process.env.DOMAINHUNTER_VERSION ?? "0.1.0",
     digests: new SqliteWeeklyDigestRepository(db),
-    digestEmailConfigured: () => digestEmailConfigured(process.env),
+    digestEmailConfigured: () => digestEmailConfigured(env()),
     providers: {
       whois: createWhoisClientV1(),
       rdap: createRdapClientV1(),
