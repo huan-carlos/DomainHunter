@@ -109,6 +109,27 @@ describe("migrations", () => {
     }
   });
 
+  it("migration 9 creates weekly_digests and digest_requests in legacy and new databases", () => {
+    const legacy = createInMemoryDatabase();
+    legacy.exec(readFileSync(join(here, "schema.sql"), "utf8"));
+    runMigrations(legacy);
+    const fresh = createInMemoryDatabase();
+    runMigrations(fresh);
+    for (const db of [legacy, fresh]) {
+      assert.deepEqual(columns(db, "weekly_digests"), [
+        "week_key", "status", "attempts", "locked_at", "next_attempt_at", "last_error", "sent_at", "created_at",
+      ]);
+      assert.deepEqual(columns(db, "digest_requests"), ["id", "requested_at", "claimed_at"]);
+      db.prepare("INSERT INTO weekly_digests (week_key, status, created_at) VALUES ('2026-W33', 'SENT', 'x')").run();
+      assert.throws(() =>
+        db.prepare("INSERT INTO weekly_digests (week_key, status, created_at) VALUES ('2026-W33', 'SENT', 'x')").run(),
+      );
+      assert.throws(() =>
+        db.prepare("INSERT INTO weekly_digests (week_key, status, created_at) VALUES ('2026-W34', 'BOGUS', 'x')").run(),
+      );
+    }
+  });
+
   it("is idempotent when run twice", () => {
     const db = createInMemoryDatabase();
     runMigrations(db);

@@ -133,6 +133,27 @@ export const MIGRATIONS: readonly Migration[] = [
         ON domain_snapshots(domain_watch_id, observed_at)`);
     },
   },
+  {
+    version: 9,
+    name: "weekly_digest",
+    up: (db) => {
+      db.exec(`CREATE TABLE IF NOT EXISTS weekly_digests (
+  week_key TEXT PRIMARY KEY,
+  status TEXT NOT NULL CHECK (status IN ('SENDING', 'PENDING', 'SENT', 'FAILED')),
+  attempts INTEGER NOT NULL DEFAULT 0,
+  locked_at TEXT,
+  next_attempt_at TEXT,
+  last_error TEXT,
+  sent_at TEXT,
+  created_at TEXT NOT NULL
+)`);
+      db.exec(`CREATE TABLE IF NOT EXISTS digest_requests (
+  id TEXT PRIMARY KEY,
+  requested_at TEXT NOT NULL,
+  claimed_at TEXT
+)`);
+    },
+  },
 ];
 
 function currentVersion(db: DatabaseSync): number {

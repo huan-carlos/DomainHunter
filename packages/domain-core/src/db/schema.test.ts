@@ -21,6 +21,8 @@ describe("schema", () => {
     assert.ok(names.has("tags"));
     assert.ok(names.has("domain_watch_tags"));
     assert.ok(names.has("domain_snapshots"));
+    assert.ok(names.has("weekly_digests"));
+    assert.ok(names.has("digest_requests"));
   });
 
   it("creates the required indexes", () => {
