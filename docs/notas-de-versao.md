@@ -8,6 +8,8 @@ O projeto ainda não usa versões numeradas. As entradas seguem os pull requests
 
 - Resumo semanal por e-mail enviado pelo worker (`DOMAINHUNTER_WEEKLY_DIGEST_DAY` e `_HOUR`), idempotente por semana ISO, com `POST /digest/send` e botão em `/settings` (migração v9).
 
+- Feed RSS de eventos (`GET /events.rss` na API e no painel) e métricas Prometheus (`GET /metrics`), com `DOMAINHUNTER_PUBLIC_URL` para os links do feed.
+
 ## Autenticação por token na API (PR #2)
 
 **Mudança incompatível.** A API passou a exigir `Authorization: Bearer` em todas as rotas, exceto `GET /health`. Servidor e painel recusam iniciar sem `DOMAINHUNTER_API_TOKEN`, e o Docker Compose exige a variável.
@@ -48,11 +50,11 @@ Correções feitas na revisão:
 
 - Duas instâncias abrindo um banco novo ao mesmo tempo podem disputar a migração (sem `busy_timeout`).
 - Após atualizar, um aviso de expiração já enviado pode ser repetido uma vez.
-- O feed `.ics` exige cookie ou token, então não pode ser assinado direto por apps de calendário que não enviam cabeçalhos.
+- Os feeds `.ics` e RSS exigem cookie ou token, então não pode ser assinado direto por apps de calendário que não enviam cabeçalhos.
 - Falha parcial ao gravar tags em lote é reportada como `invalid`.
 - `DELETE` das preferências de um domínio também apaga regras de canais hoje inativos.
 - O limitador de consultas iniciais espaça por domínio novo, não por fonte.
 
 ## Próximas fases (não implementadas)
 
-Feeds RSS e métricas Prometheus, verificações de DNS e SSL, preço máximo, uptime e subdomínios, multiusuário e SSO, internacionalização e outros TLDs.
+Verificações de DNS e SSL, preço máximo, uptime e subdomínios, multiusuário e SSO, internacionalização e outros TLDs.

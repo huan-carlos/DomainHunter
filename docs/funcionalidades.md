@@ -59,6 +59,14 @@ A página inicial do painel (`/`) e `GET /stats` mostram totais, distribuição 
 
 `GET /calendar.ics` (e `/calendar.ics` no painel) exporta eventos de dia inteiro para expirações (com alarmes nas antecedências configuradas) e janelas de liberação, no fuso America/Sao_Paulo. Use `?domain=<id>` para um domínio.
 
+### Feed RSS
+
+`GET /events.rss` (API, Bearer de leitura) e `/events.rss` (painel, com login) entregam os 50 eventos notificáveis mais recentes em RSS 2.0, com `?domain=<id>` para um domínio. Links dependem de `DOMAINHUNTER_PUBLIC_URL`. O token nunca vai na query string: leitores sem cabeçalhos devem usar o painel.
+
+### Métricas Prometheus
+
+`GET /metrics` expõe contagens de domínios, expirações, notificações, consultas pendentes e eventos (últimos 30 dias) no formato texto 0.0.4. Veja o `scrape_config` em [api.md](api.md#feed-rss-e-métricas).
+
 ## 8. Segurança
 
 - **Painel:** login por senha (`DOMAINHUNTER_PASSWORD`), sessão de 12 h em cookie `SameSite=Lax`; formulários sensíveis rejeitam `Origin` diferente de `Host`; todo texto de usuário é escapado.

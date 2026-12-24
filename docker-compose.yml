@@ -37,6 +37,7 @@ services:
       DOMAINHUNTER_DB_PATH: /data/domainhunter.sqlite
       # Sem valor padrão: o Compose recusa iniciar sem o token (openssl rand -base64 48).
       DOMAINHUNTER_API_TOKEN: ${DOMAINHUNTER_API_TOKEN:?defina DOMAINHUNTER_API_TOKEN}
+      DOMAINHUNTER_PUBLIC_URL: ${DOMAINHUNTER_PUBLIC_URL:-}
       <<: *notification-env
     volumes:
       - domainhunter-data:/data

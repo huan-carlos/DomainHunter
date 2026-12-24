@@ -42,6 +42,8 @@ Legenda de escopo: **R** leitura, **W** escrita, **A** administração.
 | `GET /tags` | R | Tags em uso com contagem |
 | `GET /stats` | R | Dados do dashboard |
 | `GET /calendar.ics` | R | iCalendar; `?domain=<id>` para um domínio |
+| `GET /events.rss` | R | Feed RSS 2.0 dos 50 eventos notificáveis mais recentes; `?domain=<id>` para um domínio |
+| `GET /metrics` | R | Métricas no formato texto do Prometheus 0.0.4 |
 
 ### Notificações e preferências
 
@@ -87,4 +89,47 @@ Legenda de escopo: **R** leitura, **W** escrita, **A** administração.
 
 ## Rotas do painel
 
-O painel (`apps/web`) usa cookie de sessão obtido em `/login`. Páginas: `/` (dashboard), `/domains`, `/domains/new`, `/domains/import`, `/domains/export`, `/domains/:id`, `/notifications`, `/notifications/preferences`, `/settings` e `/settings/tokens`, além de `/calendar.ics`. As ações (consultar, pausar, editar tags e notas, preferências, remover, revogar token) são formulários `POST` nas mesmas páginas.
+O painel (`apps/web`) usa cookie de sessão obtido em `/login`. Páginas: `/` (dashboard), `/domains`, `/domains/new`, `/domains/import`, `/domains/export`, `/domains/:id`, `/notifications`, `/notifications/preferences`, `/settings` e `/settings/tokens`, além de `/calendar.ics` e `/events.rss`. As ações (consultar, pausar, editar tags e notas, preferências, remover, revogar token) são formulários `POST` nas mesmas páginas.
+
+## Feed RSS e métricas
+
+### `GET /events.rss`
+
+RSS 2.0 (`Content-Type: application/rss+xml; charset=utf-8`) com os 50 eventos mais recentes de domínios não removidos, apenas dos tipos notificáveis (os mesmos das preferências; `CHECK_SUCCEEDED` e `NOTIFICATION_SENT` ficam de fora). Cada item tem título em português (`Disponível para registro: exemplo.com.br`), `guid` com o id do evento (`isPermaLink="false"`), `pubDate` RFC 822 e `description` com a mudança de valor, quando houver. O `link` aponta para `<DOMAINHUNTER_PUBLIC_URL>/domains/<id>`; sem `DOMAINHUNTER_PUBLIC_URL` os links são omitidos. `?domain=<id>` limita a um domínio (404 se não existir). Todo texto é escapado para XML.
+
+Leitores de RSS comuns não enviam o cabeçalho `Authorization`, e **o token não é aceito na query string**. Use o proxy do painel, que exige login: `https://painel.exemplo/events.rss`. Para clientes que enviam cabeçalhos, use a API com um token `read`:
+
+```bash
+curl -H "Authorization: Bearer dh_..." http://127.0.0.1:3000/events.rss
+```
+
+### `GET /metrics`
+
+Formato texto do Prometheus 0.0.4 (`text/plain; version=0.0.4`), todas como `gauge`, com `# HELP` e `# TYPE`:
+
+| Métrica | Rótulo | Observação |
+| --- | --- | --- |
+| `domainhunter_domains` | `status` | Domínios não removidos por estado |
+| `domainhunter_domains_by_phase` | `phase` | Fases A a E |
+| `domainhunter_domains_by_priority` | `priority` | |
+| `domainhunter_domains_monitoring` | `state` | `ACTIVE` e `PAUSED` |
+| `domainhunter_expirations_within_days` | `days` (`7`, `30`, `90`) | Expirações entre agora e agora + N dias (cumulativo) |
+| `domainhunter_notifications` | `status` | Total acumulado por status |
+| `domainhunter_jobs_pending` | | Consultas agendadas pendentes |
+| `domainhunter_events_total` | `type` | Eventos **dos últimos 30 dias** (janela fixa para manter a consulta barata) |
+| `domainhunter_build_info` | `version` | Sempre 1; versão de `DOMAINHUNTER_VERSION` |
+
+Exemplo de `scrape_config` (o Prometheus envia o token como Bearer):
+
+```yaml
+scrape_configs:
+  - job_name: domainhunter
+    metrics_path: /metrics
+    authorization:
+      type: Bearer
+      credentials: dh_SEU_TOKEN_DE_LEITURA
+    static_configs:
+      - targets: ["domainhunter-server:3000"]
+```
+
+Use um token `read` criado em `/settings/tokens`; `credentials_file` também funciona para não deixar o segredo no YAML.

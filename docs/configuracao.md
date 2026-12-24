@@ -11,6 +11,8 @@ O arquivo [`.env.example`](../.env.example) lista as variáveis com comentários
 | `DOMAINHUNTER_API_TOKEN` | Token de administração da API (mínimo 32 caracteres, sem espaços). Obrigatório no servidor e no painel | nenhum |
 | `DOMAINHUNTER_PASSWORD` | Senha do painel. Obrigatória no Compose; fora dele, sem valor vale `domainhunter`, **troque antes de expor** | `domainhunter` |
 | `DOMAINHUNTER_API_AUTH` | `disabled` desliga a autenticação da API. Só para desenvolvimento local | ligada |
+| `DOMAINHUNTER_PUBLIC_URL` | URL pública do painel (servidor da API); base dos links de `/events.rss`. Sem ela, os itens não têm link | vazio |
+| `DOMAINHUNTER_VERSION` | Rótulo `version` de `domainhunter_build_info` (servidor da API) | `0.1.0` |
 | `DOMAINHUNTER_TRUST_PROXY` | `true` usa o primeiro `X-Forwarded-For` como IP do cliente. Só atrás de proxy confiável | `false` |
 
 ### Processos e banco
