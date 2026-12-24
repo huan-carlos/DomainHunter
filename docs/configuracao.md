@@ -55,6 +55,17 @@ Opt-in e leve: consulta A, AAAA, MX, NS, TXT e CNAME de cada domínio ACTIVE e a
 
 Cada consulta tem tempo limite de 5 s e uma tentativa. Os jobs seguem a fila do worker e usam o mesmo espaçamento das consultas iniciais (`INITIAL_CHECK_MIN_INTERVAL_MS`), sem rajadas. Falha de consulta é repetida pela fila e nunca grava dados nem evento.
 
+### Monitoramento de SSL
+
+Opt-in e leve: lê o certificado de cada domínio ACTIVE na porta 443 e avisa quando ele muda, está perto de expirar ou não é confiável. Desligado por padrão. Só faz o handshake TLS (nenhum dado é enviado, nenhuma requisição HTTP).
+
+| Variável | Função |
+| --- | --- |
+| `DOMAINHUNTER_SSL_MONITOR` | `true` liga o monitoramento. Defina no `automations` (quem consulta) e no `server` (para a API e o painel informarem que está ligado); o Compose já repassa aos dois |
+| `DOMAINHUNTER_SSL_INTERVAL_HOURS` | Intervalo entre leituras de um mesmo domínio, em horas; padrão 24, mínimo 1 |
+
+Cada leitura tem tempo limite de 8 s. Os jobs seguem a fila do worker (a mesma do DNS) e usam o mesmo espaçamento das consultas iniciais (`INITIAL_CHECK_MIN_INTERVAL_MS`). Domínio sem HTTPS vira "sem certificado" (sem evento); falha transitória é repetida pela fila e nunca altera o último instantâneo.
+
 ### Resumo semanal
 
 O worker envia uma vez por semana um e-mail com expirações dos próximos 30 dias, janelas e liberações, mudanças de estado da semana, contagem por estado e notificações com falha. Usa o SMTP e o destinatário do canal de e-mail.

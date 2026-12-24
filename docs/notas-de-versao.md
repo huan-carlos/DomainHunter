@@ -12,6 +12,8 @@ O projeto ainda não usa versões numeradas. As entradas seguem os pull requests
 
 - Monitoramento de DNS opt-in (`DOMAINHUNTER_DNS_MONITOR`, `_INTERVAL_HOURS`, `_SERVERS`): registros A, AAAA, MX, NS, TXT e CNAME dos domínios ACTIVE, evento `DNS_CHANGED`, `GET /domains/:id/dns` e seção "DNS" na página do domínio (migração v10).
 
+- Monitoramento de SSL opt-in (`DOMAINHUNTER_SSL_MONITOR`, `_INTERVAL_HOURS`): certificado dos domínios ACTIVE na porta 443, eventos `SSL_CHANGED`, `SSL_EXPIRING` (30, 14, 7 e 3 dias) e `SSL_INVALID`, `GET /domains/:id/ssl`, seção "Certificado SSL" na página do domínio e métrica `domainhunter_ssl_certificates` (migração v11).
+
 ## Autenticação por token na API (PR #2)
 
 **Mudança incompatível.** A API passou a exigir `Authorization: Bearer` em todas as rotas, exceto `GET /health`. Servidor e painel recusam iniciar sem `DOMAINHUNTER_API_TOKEN`, e o Docker Compose exige a variável.
@@ -59,4 +61,4 @@ Correções feitas na revisão:
 
 ## Próximas fases (não implementadas)
 
-Verificações de DNS e SSL, preço máximo, uptime e subdomínios, multiusuário e SSO, internacionalização e outros TLDs.
+Preço máximo, uptime e subdomínios, multiusuário e SSO, internacionalização e outros TLDs.

@@ -39,6 +39,7 @@ Legenda de escopo: **R** leitura, **W** escrita, **A** administração.
 | `GET /domains/:id/timeline` | R | Eventos do domínio |
 | `GET /domains/:id/changes` | R | Alterações observadas entre consultas WHOIS/RDAP; `limit` de 1 a 100 (padrão 20) |
 | `GET /domains/:id/dns` | R | DNS atual e histórico de mudanças (monitoramento opt-in); `limit` de 1 a 50 (padrão 20) |
+| `GET /domains/:id/ssl` | R | Certificado SSL atual e histórico (monitoramento opt-in); `limit` de 1 a 50 (padrão 20) |
 | `POST /domains/:id/check` | W | Enfileira consulta manual |
 | `GET /tags` | R | Tags em uso com contagem |
 | `GET /stats` | R | Dados do dashboard |
@@ -82,10 +83,11 @@ Legenda de escopo: **R** leitura, **W** escrita, **A** administração.
 - **Lote:** `{ "domains": ["a.com.br", "b.com.br"] }`.
 - **Preferência:** `{ "preferences": [{ "eventType": "DOMAIN_AVAILABLE", "channel": "email", "enabled": true }] }`.
 - **Preferência em lote:** `{ "domainIds": [1, 2], "eventType": "...", "channel": "...", "enabled": false }`.
-- **Tipos de evento:** `DOMAIN_CREATED_MONITOR`, `DOMAIN_STATUS_CHANGED`, `DOMAIN_RENEWED`, `DOMAIN_EXPIRATION_CHANGED`, `DOMAIN_APPROACHING_EXPIRATION`, `DOMAIN_POST_EXPIRATION`, `DOMAIN_RELEASE_DETECTED`, `DOMAIN_ENTERED_RELEASE`, `CANDIDATURE_WINDOW_OPEN`, `CANDIDATURE_WINDOW_CLOSED`, `COMPETITIVE_PROCESS_DETECTED`, `RELEASE_RESULT_PUBLISHED`, `DOMAIN_AVAILABLE`, `DOMAIN_UNAVAILABLE`, `CHECK_FAILED`, `DNS_CHANGED` e os de liberação `EXPIRATION_APPROACHING`, `RELEASE_DETECTED`, `RELEASE_CANDIDATURE_OPEN`, `RELEASE_COMPETITIVE`, `RELEASE_CLOSED`.
+- **Tipos de evento:** `DOMAIN_CREATED_MONITOR`, `DOMAIN_STATUS_CHANGED`, `DOMAIN_RENEWED`, `DOMAIN_EXPIRATION_CHANGED`, `DOMAIN_APPROACHING_EXPIRATION`, `DOMAIN_POST_EXPIRATION`, `DOMAIN_RELEASE_DETECTED`, `DOMAIN_ENTERED_RELEASE`, `CANDIDATURE_WINDOW_OPEN`, `CANDIDATURE_WINDOW_CLOSED`, `COMPETITIVE_PROCESS_DETECTED`, `RELEASE_RESULT_PUBLISHED`, `DOMAIN_AVAILABLE`, `DOMAIN_UNAVAILABLE`, `CHECK_FAILED`, `DNS_CHANGED`, `SSL_CHANGED`, `SSL_EXPIRING`, `SSL_INVALID` e os de liberação `EXPIRATION_APPROACHING`, `RELEASE_DETECTED`, `RELEASE_CANDIDATURE_OPEN`, `RELEASE_COMPETITIVE`, `RELEASE_CLOSED`.
 - **Canais:** `dashboard`, `email`, `ntfy`, `discord`, `telegram`, `apprise` (só os ativos na instância aparecem nas respostas).
 - **Alterações observadas** (`GET /domains/:id/changes`): `{ "domainId": "...", "changes": [{ "observedAt": "2026-08-11T12:00:00.000Z", "source": "whois", "changes": [{ "campo": "owner", "antes": "A", "depois": "B" }] }] }`, mais novas primeiro. `campo` é `exists`, `owner`, `ownerId`, `expiresAt`, `createdAt`, `changedAt`, `status` ou `nameServers`. Em `status` e `nameServers`, `antes` e `depois` são listas e vêm também `adicionados` e `removidos`. Cada fonte (`whois`, `rdap`) é comparada com a consulta anterior dela mesma; o primeiro instantâneo não gera entrada. `limit` fora de 1 a 100 responde `400 invalid_limit`.
 - **DNS** (`GET /domains/:id/dns`): `{ "domainId": "...", "enabled": true, "intervalHours": 24, "current": { "observedAt": "2026-08-11T12:00:00.000Z", "records": { "A": ["1.1.1.1"], "AAAA": [], "MX": ["10 mx.exemplo.com.br"], "NS": ["a.dns.br"], "TXT": [], "CNAME": [] } }, "history": [{ "observedAt": "...", "changes": [{ "tipo": "A", "antes": ["1.1.1.1"], "depois": ["2.2.2.2"], "adicionados": ["2.2.2.2"], "removidos": ["1.1.1.1"] }] }] }`. Os registros vêm ordenados e sem repetição; `MX` no formato `prioridade servidor`. `current` é `null` enquanto não houve leitura (ou com o monitoramento desligado); `history` traz só as mudanças (a primeira leitura é a linha de base e não gera entrada), mais novas primeiro. `limit` fora de 1 a 50 responde `400 invalid_limit`.
+- **SSL** (`GET /domains/:id/ssl`): `{ "domainId": "...", "enabled": true, "intervalHours": 24, "current": { "observedAt": "2026-08-11T12:00:00.000Z", "state": "valid", "daysRemaining": 62, "certificate": { "fingerprint": "AA:BB:...", "issuer": "CN=R3, O=Let's Encrypt, C=US", "subject": "CN=exemplo.com.br", "sans": ["exemplo.com.br"], "validFrom": "...", "validTo": "...", "authorized": true, "authorizationError": null } }, "history": [{ "observedAt": "...", "state": "valid", "fingerprint": "AA:BB:...", "validTo": "..." }] }`. `state` é `valid`, `expiring` (faltam 30 dias ou menos, ou já expirou), `invalid` (cadeia não confiável) ou `none` (sem HTTPS; `certificate` e `daysRemaining` ficam `null`). `current` é `null` enquanto não houve leitura (ou com o monitoramento desligado); `history` traz um item por instantâneo (só gravados quando o fingerprint ou a confiança mudam), mais novos primeiro. `limit` fora de 1 a 50 responde `400 invalid_limit`.
 - **CSV:** colunas e regras em [Formato do CSV](../README.md#formato-do-csv-de-importação-e-exportação).
 - **Herança de alertas:** [regra de herança](../README.md#regra-de-herança-dos-alertas).
 
@@ -119,6 +121,7 @@ Formato texto do Prometheus 0.0.4 (`text/plain; version=0.0.4`), todas como `gau
 | `domainhunter_notifications` | `status` | Total acumulado por status |
 | `domainhunter_jobs_pending` | | Consultas agendadas pendentes |
 | `domainhunter_events_total` | `type` | Eventos **dos últimos 30 dias** (janela fixa para manter a consulta barata) |
+| `domainhunter_ssl_certificates` | `state` (`valid`, `expiring`, `invalid`, `none`) | Último instantâneo SSL de cada domínio monitorado; zeros com o monitoramento desligado. Não há série por domínio (cardinalidade alta) |
 | `domainhunter_build_info` | `version` | Sempre 1; versão de `DOMAINHUNTER_VERSION` |
 
 Exemplo de `scrape_config` (o Prometheus envia o token como Bearer):
