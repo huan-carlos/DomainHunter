@@ -85,6 +85,28 @@ export interface DnsDto {
   }[];
 }
 
+/** Certificado SSL atual e histórico (`GET /domains/:id/ssl`). */
+export interface SslDto {
+  enabled: boolean;
+  intervalHours: number;
+  current: {
+    observedAt: string;
+    state: "valid" | "expiring" | "invalid" | "none";
+    daysRemaining: number | null;
+    certificate: {
+      fingerprint: string;
+      issuer: string;
+      subject: string;
+      sans: string[];
+      validFrom: string;
+      validTo: string;
+      authorized: boolean;
+      authorizationError: string | null;
+    } | null;
+  } | null;
+  history: { observedAt: string; state: string; fingerprint: string | null; validTo: string | null }[];
+}
+
 /** Wire shape of a dashboard notification (RF-020, `serializeDashboardNotification`). */
 export interface NotificationDto {
   id: string;
@@ -196,6 +218,8 @@ export interface DomainApiClient {
   getChanges(id: string): Promise<ObservedChangeDto[]>;
   /** DNS atual e histórico de mudanças (`GET /domains/:id/dns`). */
   getDns(id: string): Promise<DnsDto>;
+  /** Certificado SSL atual e histórico (`GET /domains/:id/ssl`). */
+  getSsl(id: string): Promise<SslDto>;
   registerDomain(domain: string): Promise<RegisterDomainOutcome>;
   requestCheck(id: string): Promise<void>;
   setMonitoringState(id: string, state: "ACTIVE" | "PAUSED"): Promise<void>;
@@ -357,6 +381,9 @@ export function createApiClient(options: ApiClientOptions): DomainApiClient {
     },
     async getDns(id: string) {
       return request<DnsDto>(`/domains/${encodeURIComponent(id)}/dns`);
+    },
+    async getSsl(id: string) {
+      return request<SslDto>(`/domains/${encodeURIComponent(id)}/ssl`);
     },
     async registerDomain(domain: string): Promise<RegisterDomainOutcome> {
       let res: Response;

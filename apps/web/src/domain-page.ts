@@ -15,7 +15,7 @@ import {
   type MonitoringPhase,
   type WatchPriority,
 } from "@domainhunter/domain-core";
-import type { DnsDto, DomainEventDto, DomainWatchDto, ObservedChangeDto, PreferenceMatrixDto } from "./api.ts";
+import type { DnsDto, SslDto, DomainEventDto, DomainWatchDto, ObservedChangeDto, PreferenceMatrixDto } from "./api.ts";
 import { renderDomainPreferencesCard } from "./preferences-page.ts";
 import { EVENT_TYPE_LABELS } from "./labels.ts";
 import {
@@ -36,6 +36,8 @@ export interface DomainPageProps {
   changes?: ObservedChangeDto[];
   /** DNS atual e mudanças (`GET /domains/:id/dns`); null quando a API não respondeu. */
   dns?: DnsDto | null;
+  /** Certificado SSL (`GET /domains/:id/ssl`); null quando a API não respondeu. */
+  ssl?: SslDto | null;
   /** Base URL used to build the action form targets (same-origin web server). */
   actionBase: string;
   /** Official registrar flow URL ("Registrar domínio", RF-032). */
@@ -250,6 +252,63 @@ export function renderDnsCard(dns: DnsDto | null | undefined): string {
   </section>`;
 }
 
+const SSL_STATE_LABELS: Record<string, string> = {
+  valid: "Válido",
+  expiring: "Perto de expirar",
+  invalid: "Não confiável",
+  none: "Sem certificado",
+};
+
+/** Seção "Certificado SSL": estado, validade e emissor; mensagem quando o monitoramento está desligado (tudo escapado). */
+export function renderSslCard(ssl: SslDto | null | undefined): string {
+  let body: string;
+  if (ssl == null) {
+    body = `<p class="muted" data-testid="ssl-unavailable">Não foi possível carregar os dados do certificado agora.</p>`;
+  } else if (!ssl.enabled) {
+    body = `<p class="muted" data-testid="ssl-disabled">O monitoramento de SSL está desligado. Para ligar, defina <code>DOMAINHUNTER_SSL_MONITOR=true</code> no serviço de automações (padrão: desligado).</p>`;
+  } else if (ssl.current == null) {
+    body = `<p class="muted" data-testid="ssl-empty">Aguardando a primeira leitura do certificado (a cada ${escapeHtml(String(ssl.intervalHours))} h).</p>`;
+  } else {
+    const cur = ssl.current;
+    const stateLabel = SSL_STATE_LABELS[cur.state] ?? cur.state;
+    const head = `<p class="muted">Última leitura: <time>${escapeHtml(formatDateTime(cur.observedAt))}</time> (a cada ${escapeHtml(String(ssl.intervalHours))} h)</p>`;
+    if (cur.certificate == null) {
+      body = `${head}
+    <p data-testid="ssl-none"><strong>${escapeHtml(stateLabel)}.</strong> O domínio não respondeu com HTTPS na última leitura.</p>`;
+    } else {
+      const cert = cur.certificate;
+      const remaining =
+        cur.daysRemaining == null
+          ? ""
+          : cur.daysRemaining < 0
+            ? ` (expirou há ${escapeHtml(String(-cur.daysRemaining))} dia${cur.daysRemaining === -1 ? "" : "s"})`
+            : ` (faltam ${escapeHtml(String(cur.daysRemaining))} dia${cur.daysRemaining === 1 ? "" : "s"})`;
+      const sans =
+        cert.sans.length > 0
+          ? cert.sans.map((v) => `<code>${escapeHtml(v)}</code>`).join("<br />")
+          : `<span class="muted">—</span>`;
+      const trust = cert.authorized
+        ? "Confiável"
+        : `Não confiável (${escapeHtml(cert.authorizationError ?? "motivo desconhecido")})`;
+      body = `${head}
+    <dl class="detail" data-testid="ssl-details" data-state="${escapeHtml(cur.state)}">
+      ${dataRow("Estado", `<strong>${escapeHtml(stateLabel)}</strong>`)}
+      ${dataRow("Confiança", trust)}
+      ${dataRow("Válido de", `<time>${escapeHtml(formatDateTime(cert.validFrom))}</time>`)}
+      ${dataRow("Válido até", `<time>${escapeHtml(formatDateTime(cert.validTo))}</time>${remaining}`)}
+      ${dataRow("Emissor", escapeHtml(cert.issuer))}
+      ${dataRow("Assunto", escapeHtml(cert.subject))}
+      ${dataRow("Nomes (SANs)", sans)}
+      ${dataRow("Fingerprint SHA-256", `<code>${escapeHtml(cert.fingerprint)}</code>`)}
+    </dl>`;
+    }
+  }
+  return `<section class="card" data-testid="ssl-card">
+    <h2>Certificado SSL</h2>
+    ${body}
+  </section>`;
+}
+
 function monitoringActions(watch: DomainWatchDto, actionBase: string): string {
   const id = encodeURIComponent(watch.id);
   const paused = watch.monitoringState === "PAUSED";
@@ -431,6 +490,8 @@ export function renderDomainPage(props: DomainPageProps): string {
   ${renderChangesCard(props.changes ?? [])}
 
   ${renderDnsCard(props.dns)}
+
+  ${renderSslCard(props.ssl)}
 
   <section class="card">
     <h2>Linha do tempo</h2>

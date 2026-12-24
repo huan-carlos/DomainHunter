@@ -93,6 +93,9 @@ function makeApi(overrides: Partial<DomainApiClient> = {}): DomainApiClient {
     async getDns() {
       return { enabled: false, intervalHours: 24, current: null, history: [] };
     },
+    async getSsl() {
+      return { enabled: false, intervalHours: 24, current: null, history: [] };
+    },
     async registerDomain(domain: string): Promise<RegisterDomainOutcome> {
       return {
         kind: "created",
@@ -505,6 +508,62 @@ describe("web app routes", () => {
       const { status, body } = await get(port, "/domains/watch-1");
       assert.equal(status, 200);
       assert.match(body, /data-testid="dns-unavailable"/);
+    } finally {
+      await close();
+    }
+  });
+
+  it("GET /domains/:id mostra a seção Certificado SSL: desligado, dados escapados e API indisponível", async () => {
+    let port = 0;
+    let close = async () => {};
+    ({ port, close } = await startApp(makeApi()));
+    try {
+      const { body } = await get(port, "/domains/watch-1");
+      assert.match(body, /data-testid="ssl-disabled"/);
+      assert.match(body, /DOMAINHUNTER_SSL_MONITOR=true/);
+    } finally {
+      await close();
+    }
+    ({ port, close } = await startApp(
+      makeApi({
+        getSsl: async () => ({
+          enabled: true,
+          intervalHours: 24,
+          current: {
+            observedAt: "2026-08-11T12:00:00.000Z",
+            state: "invalid",
+            daysRemaining: 5,
+            certificate: {
+              fingerprint: "AA:BB",
+              issuer: "CN=<script>x</script>",
+              subject: "CN=exemplo.com.br",
+              sans: ["exemplo.com.br"],
+              validFrom: "2026-06-01T00:00:00.000Z",
+              validTo: "2026-08-16T00:00:00.000Z",
+              authorized: false,
+              authorizationError: "DEPTH_ZERO_SELF_SIGNED_CERT",
+            },
+          },
+          history: [],
+        }),
+      }),
+    ));
+    try {
+      const { body } = await get(port, "/domains/watch-1");
+      assert.match(body, /data-testid="ssl-details"/);
+      assert.match(body, /Não confiável/);
+      assert.match(body, /DEPTH_ZERO_SELF_SIGNED_CERT/);
+      assert.match(body, /faltam 5 dias/);
+      assert.match(body, /&lt;script&gt;x&lt;\/script&gt;/);
+      assert.doesNotMatch(body, /<script>x<\/script>/);
+    } finally {
+      await close();
+    }
+    ({ port, close } = await startApp(makeApi({ getSsl: async () => Promise.reject(new Error("boom")) })));
+    try {
+      const { status, body } = await get(port, "/domains/watch-1");
+      assert.equal(status, 200);
+      assert.match(body, /data-testid="ssl-unavailable"/);
     } finally {
       await close();
     }
