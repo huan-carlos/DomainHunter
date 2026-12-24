@@ -115,3 +115,18 @@ describe("initialCheckSummary", () => {
     assert.match(summary, /ISAVAIL: Falha/);
   });
 });
+
+describe("script de validação do formulário de cadastro", () => {
+  it("só referencia ids que existem no HTML (senão o script sai em silêncio)", () => {
+    const html = renderRegisterForm({ actionBase: "" });
+    const referenced = [...html.matchAll(/getElementById\("([^"]+)"\)/g)].map((m) => m[1]!);
+    assert.ok(referenced.includes("register-form"));
+    // Marcação que vem antes do script de validação (há outros <script>, como o do tema).
+    const rendered = html.slice(0, html.indexOf("getElementById"));
+    for (const id of referenced) {
+      // "client-error" é criado pelo próprio script quando há erro.
+      if (id === "client-error") continue;
+      assert.match(rendered, new RegExp(`(?<![\\w-])id="${id}"`), `falta o elemento com id="${id}"`);
+    }
+  });
+});
