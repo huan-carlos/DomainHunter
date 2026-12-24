@@ -46,6 +46,6 @@ describe("schema", () => {
     const tables = db
       .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
       .all() as { name: string }[];
-    assert.equal(tables.length, 11);
+    assert.equal(tables.length, 13);
   });
 });
