@@ -1,0 +1,77 @@
+# Configuração e publicação
+
+O arquivo [`.env.example`](../.env.example) lista as variáveis com comentários. O `pnpm` não carrega `.env`; exporte as variáveis no terminal ou use o Docker Compose.
+
+## Variáveis de ambiente
+
+### Essenciais
+
+| Variável | Uso | Padrão |
+| --- | --- | --- |
+| `DOMAINHUNTER_API_TOKEN` | Token de administração da API (mínimo 32 caracteres, sem espaços). Obrigatório no servidor e no painel | nenhum |
+| `DOMAINHUNTER_PASSWORD` | Senha do painel. Obrigatória no Compose; fora dele, sem valor vale `domainhunter`, **troque antes de expor** | `domainhunter` |
+| `DOMAINHUNTER_API_AUTH` | `disabled` desliga a autenticação da API. Só para desenvolvimento local | ligada |
+| `DOMAINHUNTER_TRUST_PROXY` | `true` usa o primeiro `X-Forwarded-For` como IP do cliente. Só atrás de proxy confiável | `false` |
+
+### Processos e banco
+
+| Variável | Uso | Padrão |
+| --- | --- | --- |
+| `DOMAINHUNTER_DB_PATH` | Arquivo SQLite compartilhado por servidor e worker | `data/domainhunter.sqlite` (`/data/domainhunter.sqlite` no Compose) |
+| `DOMAINHUNTER_API_URL` | Endereço da API usado pelo painel | `http://127.0.0.1:3000` (`http://server:3000` no Compose) |
+| `HOST`, `PORT` | Endereço e porta de escuta | `127.0.0.1`; `3000` (API) e `8080` (painel) |
+| `WEB_PORT` | Porta local publicada pelo Compose | `6645` |
+| `REGISTRO_BR_URL` | Base de links para o Registro.br | `https://registro.br/dominio/` |
+
+### Worker
+
+| Variável | Uso | Padrão |
+| --- | --- | --- |
+| `DOMAINHUNTER_POLL_MS` | Intervalo de leitura da fila | `5000` |
+| `DOMAINHUNTER_WORKER_ID` | Identificador do worker nas reservas | `automations-1` |
+| `INITIAL_CHECK_MIN_INTERVAL_MS` | Intervalo mínimo entre consultas iniciais; em `RATE_LIMIT` pausa 5 s, dobrando até 60 s | `500` |
+
+### Canais de notificação
+
+| Canal | Variáveis (obrigatórias em negrito) |
+| --- | --- |
+| E-mail | **`DOMAINHUNTER_NOTIFICATION_EMAIL_TO`**, **`DOMAINHUNTER_SMTP_HOST`**, `DOMAINHUNTER_SMTP_PORT` (587), `DOMAINHUNTER_SMTP_SECURE` (`false`), `DOMAINHUNTER_SMTP_USER`, `DOMAINHUNTER_SMTP_PASS`, `DOMAINHUNTER_SMTP_FROM` |
+| ntfy | **`NTFY_URL`**, **`NTFY_TOPIC`**, `NTFY_TOKEN` ou `NTFY_USER` e `NTFY_PASSWORD` |
+| Discord | **`DISCORD_WEBHOOK_URL`** |
+| Telegram | **`TELEGRAM_BOT_TOKEN`**, **`TELEGRAM_CHAT_ID`**, `TELEGRAM_API_URL` |
+| Apprise | **`APPRISE_API_URL`** e (**`APPRISE_URLS`** ou **`APPRISE_KEY`**), `APPRISE_TAG` |
+
+Um canal só é ativado quando todas as suas variáveis obrigatórias estão presentes. No Compose, elas são declaradas uma vez em `x-notification-env` e chegam ao `server` (que decide quais canais a matriz de preferências oferece) e ao `automations` (que entrega).
+
+## Execução local
+
+```bash
+pnpm install
+export DOMAINHUNTER_API_TOKEN="$(openssl rand -base64 48)"
+pnpm dev          # painel :8080, API :3000 e worker
+```
+
+Requer Node 24 ou superior e pnpm 9 ou superior.
+
+## Docker Compose
+
+```bash
+cp .env.example .env     # defina DOMAINHUNTER_PASSWORD e DOMAINHUNTER_API_TOKEN
+docker compose up -d --build
+```
+
+O Compose recusa iniciar sem `DOMAINHUNTER_API_TOKEN` e `DOMAINHUNTER_PASSWORD`. O painel é publicado só em `127.0.0.1:${WEB_PORT:-6645}`; a API fica na rede interna. O volume `domainhunter-data` guarda o banco.
+
+## Publicação atrás de proxy (exemplo: Dokploy/Traefik)
+
+1. Crie um serviço Compose apontando para o repositório e para `./docker-compose.yml`.
+2. Defina `DOMAINHUNTER_API_TOKEN` e `DOMAINHUNTER_PASSWORD` nas variáveis de ambiente do serviço (nunca no repositório).
+3. Aponte o domínio para o serviço `web`, porta `8080`, com HTTPS.
+4. Opcional: ative o deploy automático por webhook de push na `main`.
+5. Se ligar `DOMAINHUNTER_TRUST_PROXY=true`, garanta que o proxy sobrescreva `X-Forwarded-For`.
+
+Guarde a senha e o token em um gerenciador de senhas. Para trocá-los, altere as variáveis e faça um novo deploy.
+
+## Backup
+
+Todo o estado está no arquivo SQLite (volume `domainhunter-data`). Copie-o com os processos parados, ou use `sqlite3 <arquivo> ".backup <destino>"`.

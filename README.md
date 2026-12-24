@@ -4,6 +4,18 @@ Aplicação para acompanhar domínios `.br`. O painel permite cadastrar domínio
 
 O cadastro consulta WHOIS, RDAP e ISAVAIL do Registro.br. A disponibilidade só é confirmada por uma resposta válida do ISAVAIL. Erros de consulta preservam o último estado confirmado.
 
+## Documentação
+
+| Documento | Conteúdo |
+| --- | --- |
+| [Funcionalidades](docs/funcionalidades.md) | O que o DomainHunter faz hoje: cadastro, fases de consulta, liberação, notificações, calendário e segurança |
+| [Arquitetura](docs/arquitetura.md) | Componentes, fluxo de uma consulta, banco de dados e migrações, decisões importantes |
+| [Referência da API](docs/api.md) | Rotas, escopos de token, corpos e formatos |
+| [Configuração e publicação](docs/configuracao.md) | Variáveis de ambiente, Docker Compose, proxy reverso e backup |
+| [Notas de versão](docs/notas-de-versao.md) | Mudanças por pull request, incompatibilidades, limitações conhecidas e próximas fases |
+
+Também há READMEs das fontes de dados: [WHOIS](packages/providers/src/whois/README.md) e [ISAVAIL](packages/providers/src/isavail/README.md).
+
 ## Capturas de tela
 
 ### Painel em modo claro

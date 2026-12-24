@@ -1,0 +1,58 @@
+# Arquitetura
+
+## Visão geral
+
+```text
+navegador ──► apps/web (SSR, sessão) ──Bearer──► apps/server (API HTTP) ──┐
+scripts   ───────────────────────────Bearer──────►                        ├─► SQLite (arquivo único)
+                                       apps/automations (worker) ─────────┘
+                                          └─► WHOIS / RDAP / ISAVAIL / listas de liberação
+                                          └─► e-mail, ntfy, Discord, Telegram, Apprise
+```
+
+O servidor e o worker compartilham o mesmo arquivo SQLite (`DOMAINHUNTER_DB_PATH`). O worker acessa apenas o banco e não usa a API. O painel fala com a API enviando o token de administração, que nunca chega ao navegador.
+
+## Estrutura do monorepo
+
+| Diretório | Conteúdo |
+| --- | --- |
+| `apps/server` | API HTTP em `node:http`. `src/http/app.ts` (rotas), `src/http/auth.ts` (autenticação e limitador), `src/application/` (cadastro, lote, importação e exportação, consultas, CSV), `src/domain/br-domain.ts` (validação de `.br`) |
+| `apps/web` | Painel SSR. Uma `*-page.ts` por tela, `design-system.ts` (CSS e componentes), `api.ts` (cliente da API), `auth.ts` (sessão) |
+| `apps/automations` | `worker.ts` (fila de consultas e entregas), `release-scan.ts` (listas de liberação), `initial-check-limiter.ts` (espaçamento e pausa em `RATE_LIMIT`) |
+| `packages/domain-core` | Entidades, máquina de estados, política de frequência, eventos, preferências, tags, estatísticas, iCal, tokens e o banco (conexão, migrações) |
+| `packages/providers` | Clientes `whois`, `rdap`, `isavail` e `release`, cada um com contrato em `*-provider.ts` |
+| `packages/notifications` | Orquestração de envio, deduplicação, e-mail (SMTP e mock), webhooks |
+
+Tecnologias: Node 24, TypeScript (execução com `--experimental-strip-types`), `node:sqlite`, `node:test`, nodemailer. Sem ORM e sem framework HTTP.
+
+## Fluxo de uma consulta
+
+1. O cadastro grava o domínio e enfileira um job `INITIAL` em `scheduled_jobs`.
+2. O worker reserva o job, consulta as fontes (respeitando o intervalo mínimo) e passa o resultado à máquina de estados.
+3. A máquina de estados devolve o novo estado e os eventos; o motor de eventos grava a trilha em `domain_events`.
+4. A política de frequência calcula `next_check_at` pela fase (A a E).
+5. Para cada evento notificável, as preferências decidem os canais; o serviço de notificações cria registros deduplicados, reserva o envio e entrega com novas tentativas.
+
+## Banco de dados
+
+Migrações em `packages/domain-core/src/db/migrations.ts`, controladas por `PRAGMA user_version`:
+
+| Versão | Nome | O que faz |
+| --- | --- | --- |
+| 1 | `baseline` | Tabelas `release_processes`, `domain_watches`, `domain_events`, `scheduled_jobs`, `notifications`, `notification_settings` |
+| 2 | `notification_settings_notice_days_list` | Lista de antecedências de aviso (padrão `90,30,7,2`) |
+| 3 | `domain_notes_and_tags` | Notas, `tags` e `domain_watch_tags` |
+| 4 | `notification_preferences` | Preferências por evento, canal e escopo |
+| 5 | `domain_watch_priority_manual` | Prioridade fixada manualmente |
+| 6 | `notification_dispatch_reservation_and_backoff` | `locked_at` e `next_attempt_at` para reserva e espera entre tentativas |
+| 7 | `api_tokens` | Tokens de API (hash, prefixo, escopo, expiração, uso, revogação) |
+
+As migrações rodam na abertura do banco e nunca são reescritas; mudanças novas entram como uma nova versão.
+
+## Decisões importantes
+
+- **Disponibilidade só pelo ISAVAIL.** WHOIS e RDAP informam titular e datas, mas não confirmam disponibilidade.
+- **Erro não muda estado.** Uma falha de consulta gera `CHECK_FAILED` e preserva o último estado confirmado.
+- **Falha fechada na autenticação.** Sem `DOMAINHUNTER_API_TOKEN` válido, API e painel recusam iniciar.
+- **Envio reservado antes de sair.** Evita notificações duplicadas com ciclos sobrepostos.
+- **Painel nunca silenciado em alertas críticos.** Protege contra regras de preferência feitas por engano.
