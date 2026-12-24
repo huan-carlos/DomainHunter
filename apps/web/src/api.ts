@@ -130,6 +130,31 @@ export interface NotificationSettingsDto {
   expirationNoticeDaysList: number[];
 }
 
+/** Uma configuração editável pela tela (`GET /app-settings`). */
+export interface AppSettingDto {
+  key: string;
+  envVar: string;
+  section: "digest" | "email" | "monitoring" | "general";
+  type: "int" | "bool" | "text" | "list";
+  label: string;
+  description: string;
+  value: string | number | boolean | null;
+  source: "db" | "env" | "default";
+  default: string | number | boolean | null;
+}
+
+/** Segredo do ambiente: só informa se está definido, nunca o valor. */
+export interface AppSecretDto {
+  envVar: string;
+  label: string;
+  configured: boolean;
+}
+
+export interface AppSettingsDto {
+  settings: AppSettingDto[];
+  secrets: AppSecretDto[];
+}
+
 /** One cell of the event x channel matrix (`GET /notification-preferences`). */
 export interface PreferenceCellDto {
   eventType: string;
@@ -254,6 +279,12 @@ export interface DomainApiClient {
   saveSettings(patch: { notificationEmail?: string | null; expirationNoticeDaysList?: number[] }): Promise<NotificationSettingsDto>;
   /** `POST /digest/send`: pede o envio imediato do resumo semanal (202). */
   requestDigestSend(): Promise<void>;
+  /** `GET /app-settings`: configurações editáveis, origem de cada valor e segredos configurados. */
+  getAppSettings(): Promise<AppSettingsDto>;
+  /** `PUT /app-settings`: `null` remove a sobrescrita; tudo ou nada. */
+  saveAppSettings(settings: Record<string, string | null>): Promise<AppSettingsDto>;
+  /** `POST /app-settings/test-email`: envia um e-mail de teste. */
+  sendTestEmail(): Promise<void>;
   listApiTokens(): Promise<ApiTokenDto[]>;
   createApiToken(input: { name: string; scope: "read" | "write"; expiresInDays?: number }): Promise<CreatedApiTokenDto>;
   revokeApiToken(id: string): Promise<void>;
@@ -292,12 +323,20 @@ export interface CreatedApiTokenDto extends ApiTokenDto {
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string | null;
+  /** Mensagens por campo (`errors` de `PUT /app-settings`), quando existirem. */
+  readonly fieldErrors: Record<string, string>;
 
-  constructor(status: number, message: string, code: string | null = null) {
+  constructor(
+    status: number,
+    message: string,
+    code: string | null = null,
+    fieldErrors: Record<string, string> = {},
+  ) {
     super(message);
     this.name = "ApiError";
     this.status = status;
     this.code = code;
+    this.fieldErrors = fieldErrors;
   }
 }
 
@@ -367,7 +406,12 @@ export function createApiClient(options: ApiClientOptions): DomainApiClient {
         body != null && typeof body === "object" && "error" in body && typeof body.error === "string"
           ? body.error
           : null;
-      throw new ApiError(res.status, message, code);
+      const fieldErrors: Record<string, string> = {};
+      const raw = body != null && typeof body === "object" && "errors" in body ? (body as { errors: unknown }).errors : null;
+      if (raw != null && typeof raw === "object") {
+        for (const [key, value] of Object.entries(raw)) if (typeof value === "string") fieldErrors[key] = value;
+      }
+      throw new ApiError(res.status, message, code, fieldErrors);
     }
     return body as T;
   }
@@ -560,6 +604,18 @@ export function createApiClient(options: ApiClientOptions): DomainApiClient {
     },
     async requestDigestSend() {
       await request<unknown>(`/digest/send`, { method: "POST" });
+    },
+    async getAppSettings() {
+      return request<AppSettingsDto>(`/app-settings`);
+    },
+    async saveAppSettings(settings) {
+      return request<AppSettingsDto>(`/app-settings`, {
+        method: "PUT",
+        body: JSON.stringify({ settings }),
+      });
+    },
+    async sendTestEmail() {
+      await request<unknown>(`/app-settings/test-email`, { method: "POST" });
     },
     async listApiTokens() {
       const body = await request<{ tokens: ApiTokenDto[] }>(`/api-tokens`);

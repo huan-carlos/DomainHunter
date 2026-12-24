@@ -158,7 +158,7 @@ describe("migrations", () => {
       ]);
       const indexes = (db.prepare("PRAGMA index_list(ssl_snapshots)").all() as { name: string }[]).map((i) => i.name);
       assert.ok(indexes.includes("idx_ssl_snapshots_watch"));
-      assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 11);
+      assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 12);
     }
   });
 
@@ -189,5 +189,17 @@ describe("migrations", () => {
     const names = schemaSnapshot(db);
     assert.ok(names.includes("table:t1"));
     assert.ok(!names.includes("table:t2"));
+  });
+});
+
+describe("migração 12 (app_settings)", () => {
+  it("cria a tabela app_settings com chave primária", () => {
+    const db = createInMemoryDatabase();
+    runMigrations(db);
+    const cols = (db.prepare("PRAGMA table_info(app_settings)").all() as { name: string; pk: number }[]).map(
+      (c) => `${c.name}:${c.pk}`,
+    );
+    assert.deepEqual(cols, ["key:1", "value:0", "updated_at:0"]);
+    assert.ok(MIGRATIONS.some((m) => m.version === 12 && m.name === "app_settings"));
   });
 });

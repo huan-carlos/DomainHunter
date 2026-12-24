@@ -663,6 +663,13 @@ form.settings { display: flex; flex-direction: column; gap: 1.1rem; background: 
 form.settings label { display: flex; flex-direction: column; gap: 0.3rem; font-size: 0.625rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.1em; color: var(--ink-2); }
 form.settings input { font-family: var(--font-body); font-size: 0.85rem; color: var(--ink); width: 100%; padding: 0.5rem 0.1rem; border: none; border-bottom: 2px solid var(--ink); border-radius: 0; background: transparent; }
 form.settings input:focus { border-bottom-color: var(--accent); }
+form.settings select { font-family: var(--font-body); font-size: 0.85rem; color: var(--ink); width: 100%; padding: 0.5rem 0.1rem; border: none; border-bottom: 2px solid var(--ink); border-radius: 0; background: transparent; }
+form.settings h2, .settings-box h2 { font-size: 1rem; margin: 0; }
+.settings-box { display: flex; flex-direction: column; gap: 0.6rem; background: var(--panel); border: 1px solid var(--rule); border-top: 3px solid var(--ink); padding: 1.25rem; margin-top: 1rem; }
+.settings-box ul { margin: 0; padding-left: 1.1rem; }
+.app-field { display: flex; flex-direction: column; gap: 0.3rem; align-items: flex-start; }
+.app-field > input, .app-field > select { align-self: stretch; }
+.app-field .button { margin-top: 0.35rem; }
 form.settings input::placeholder { color: var(--ink-3); }
 form.settings input:invalid { border-bottom-color: var(--accent); }
 form.settings .field-hint { font-weight: 400; text-transform: none; letter-spacing: 0; }

@@ -32,6 +32,9 @@ importers:
       '@domainhunter/domain-core':
         specifier: workspace:*
         version: link:../../packages/domain-core
+      '@domainhunter/notifications':
+        specifier: workspace:*
+        version: link:../../packages/notifications
       '@domainhunter/providers':
         specifier: workspace:*
         version: link:../../packages/providers

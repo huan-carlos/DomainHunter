@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@domainhunter/domain-core": "workspace:*",
+    "@domainhunter/notifications": "workspace:*",
     "@domainhunter/providers": "workspace:*"
   }
 }

@@ -57,6 +57,8 @@ A página inicial do painel (`/`) e `GET /stats` mostram totais, distribuição 
 - **Monitoramento de SSL (opt-in):** com `DOMAINHUNTER_SSL_MONITOR=true`, o worker lê, a cada `DOMAINHUNTER_SSL_INTERVAL_HOURS` (padrão 24), o certificado que os domínios ACTIVE apresentam na porta 443 (emissor, assunto, SANs, validade, fingerprint SHA-256 e se a cadeia é confiável), espaçado pelo limitador de consultas e sem enviar dados nem fazer requisições HTTP. O instantâneo só é gravado quando o fingerprint ou a confiança mudam (até 50 por domínio). Eventos: `SSL_CHANGED` (certificado novo, prioridade baixa, com a nova expiração), `SSL_EXPIRING` (faltam 30, 14, 7 e 3 dias; alta aos 7 e 3, média nos demais; uma vez por domínio, certificado e antecedência) e `SSL_INVALID` (cadeia não confiável, prioridade média, uma vez por certificado). Domínio sem HTTPS registra "sem certificado" sem evento e erro transitório não altera o último instantâneo. A seção "Certificado SSL" da página do domínio mostra estado, validade, emissor, SANs e fingerprint. Também em `GET /domains/:id/ssl` e em `domainhunter_ssl_certificates{state}` nas métricas.
 - **Resumo semanal por e-mail:** o worker envia, no dia e hora configurados (`DOMAINHUNTER_WEEKLY_DIGEST_DAY` e `_HOUR`, fuso America/Sao_Paulo), as próximas expirações (30 dias), janelas e liberações, mudanças de estado da semana, contagem por estado e notificações com falha. A semana ISO (`YYYY-Www`) é reservada no banco antes do envio, então ciclos e processos sobrepostos nunca duplicam; se o envio falha, a reserva é liberada e uma nova tentativa ocorre após espera crescente (até 5 tentativas). O botão "Enviar resumo agora" em `/settings` (`POST /digest/send`) dispara um envio de teste, que não consome a semana.
 
+- **Configurações na tela:** `/settings` edita, sem reiniciar nada, o resumo semanal (dia e hora), o e-mail (destinatário, servidor, porta, TLS, usuário e remetente), o monitoramento de DNS e SSL (liga/desliga, intervalo e servidores DNS) e a URL pública. Cada campo mostra a origem do valor (definido aqui, vindo do ambiente ou padrão) e tem o botão "Restaurar padrão do ambiente"; o botão "Enviar e-mail de teste" valida o SMTP. Senhas, tokens e webhooks continuam só no ambiente: a tela apenas informa se estão configurados. Também em `GET`/`PUT /app-settings`.
+
 ## 7. Calendário (iCal)
 
 `GET /calendar.ics` (e `/calendar.ics` no painel) exporta eventos de dia inteiro para expirações (com alarmes nas antecedências configuradas) e janelas de liberação, no fuso America/Sao_Paulo. Use `?domain=<id>` para um domínio.
@@ -71,13 +73,13 @@ A página inicial do painel (`/`) e `GET /stats` mostram totais, distribuição 
 
 ## 8. Segurança
 
-- **Painel:** login por senha (`DOMAINHUNTER_PASSWORD`), sessão de 12 h em cookie `SameSite=Lax`; formulários sensíveis rejeitam `Origin` diferente de `Host`; todo texto de usuário é escapado.
+- **Painel:** login por senha (`DOMAINHUNTER_PASSWORD`), sessão de 12 h em cookie `SameSite=Lax`; formulários sensíveis (inclusive os de configurações) rejeitam `Origin` diferente de `Host`; todo texto de usuário é escapado.
 - **API:** autenticação Bearer em todas as rotas exceto `GET /health`. Token de administração (`DOMAINHUNTER_API_TOKEN`, mínimo 32 caracteres) e tokens `dh_…` com escopo `read` ou `write`, expiração opcional e revogação. O banco guarda só o hash SHA-256. Falha fechada: sem token configurado, o servidor não sobe.
 - **Limitador de falhas:** 20 tokens inválidos por minuto por IP resultam em `429`; credencial válida sempre passa. `DOMAINHUNTER_TRUST_PROXY` só deve ser ligado atrás de proxy confiável.
 - Gestão de tokens no painel em `/settings/tokens`.
 
 ## 9. Operação
 
-- Migrações versionadas do banco (`PRAGMA user_version`, v1 a v9); veja a [arquitetura](./arquitetura.md#banco-de-dados).
+- Migrações versionadas do banco (`PRAGMA user_version`, v1 a v12); veja a [arquitetura](./arquitetura.md#banco-de-dados).
 - Docker Compose com `server`, `web` e `automations`, volume persistente para o SQLite e painel publicado apenas em `127.0.0.1`.
 - CI executa `bash scripts/verify.sh` (lockfile, tipos e testes) em pushes e pull requests.
