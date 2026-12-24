@@ -150,6 +150,7 @@ function makeApi(overrides: Partial<DomainApiClient> = {}): DomainApiClient {
       };
     },
     async revokeApiToken() {},
+    async requestDigestSend() {},
     async getSettings() {
       return { notificationEmail: null, expirationNoticeDays: 90, expirationNoticeDaysList: [90, 30, 7, 2] };
     },
@@ -862,6 +863,43 @@ describe("settings routes (RF-021, LEX-28)", () => {
         const r = await postForm(port, "/settings", { notificationEmail: "", expirationNoticeDays: bad });
         assert.equal(r.status, 400, bad);
       }
+    } finally {
+      await close();
+    }
+  });
+});
+
+describe("settings digest route", () => {
+  it("POST /settings/digest pede o envio e redireciona com aviso", async () => {
+    let calls = 0;
+    const { port, close } = await startApp(makeApi({ requestDigestSend: async () => void (calls += 1) }));
+    try {
+      const { status, location } = await postForm(port, "/settings/digest");
+      assert.equal(status, 303);
+      assert.equal(calls, 1);
+      assert.match(location ?? "", /\/settings\?notice=digest-queued/);
+      const page = await get(port, "/settings?notice=digest-queued");
+      assert.match(page.body, /Resumo semanal na fila/);
+      assert.match(page.body, /digest-send/);
+    } finally {
+      await close();
+    }
+  });
+
+  it("mostra erro quando a API responde 409 (sem e-mail configurado)", async () => {
+    const api = makeApi({
+      requestDigestSend: async () => {
+        throw new ApiError(409, "sem e-mail", "email_not_configured");
+      },
+    });
+    const { port, close } = await startApp(api);
+    try {
+      const { status, location } = await postForm(port, "/settings/digest");
+      assert.equal(status, 303);
+      assert.match(location ?? "", /notice=digest-no-email/);
+      const page = await get(port, "/settings?notice=digest-no-email");
+      assert.match(page.body, /settings-error/);
+      assert.match(page.body, /DOMAINHUNTER_NOTIFICATION_EMAIL_TO/);
     } finally {
       await close();
     }

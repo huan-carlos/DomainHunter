@@ -724,6 +724,28 @@ export function createWebApp(options: WebAppOptions): WebApp {
           return;
         }
 
+        if (method === "POST" && path === "/settings/digest") {
+          try {
+            await options.api.requestDigestSend();
+            redirect(res, `${actionBase}/settings?notice=digest-queued`);
+          } catch (error) {
+            if (error instanceof ApiError && error.status === 409) {
+              redirect(res, `${actionBase}/settings?notice=digest-no-email`);
+              return;
+            }
+            const message =
+              error instanceof ApiError
+                ? error.message
+                : "Não foi possível pedir o envio do resumo.";
+            sendHtml(
+              res,
+              502,
+              renderSettingsPage({ settings: null, actionBase, error: message }),
+            );
+          }
+          return;
+        }
+
         if (method === "POST" && path === "/settings") {
           const form = await readFormBody(req);
           const notificationEmail = (form["notificationEmail"] ?? "").trim();

@@ -47,4 +47,22 @@ describe("renderSettingsPage", () => {
     });
     assert.match(html, /email-invalido/);
   });
+
+  it("inclui o botão de enviar o resumo semanal apontando para a rota", () => {
+    const html = renderSettingsPage({
+      settings: { notificationEmail: null, expirationNoticeDays: 90, expirationNoticeDaysList: [90] },
+      actionBase: "/base",
+    });
+    assert.match(html, /action="\/base\/settings\/digest"/);
+    assert.match(html, /Enviar resumo agora/);
+  });
+
+  it("escapa avisos desconhecidos", () => {
+    const html = renderSettingsPage({
+      settings: null,
+      actionBase: "",
+      notice: "<img src=x>",
+    });
+    assert.doesNotMatch(html, /<img src=x>/);
+  });
 });

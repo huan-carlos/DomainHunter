@@ -211,6 +211,8 @@ export interface DomainApiClient {
   }): Promise<{ applied: number; unknown: string[] }>;
   getSettings(): Promise<NotificationSettingsDto>;
   saveSettings(patch: { notificationEmail?: string | null; expirationNoticeDaysList?: number[] }): Promise<NotificationSettingsDto>;
+  /** `POST /digest/send`: pede o envio imediato do resumo semanal (202). */
+  requestDigestSend(): Promise<void>;
   listApiTokens(): Promise<ApiTokenDto[]>;
   createApiToken(input: { name: string; scope: "read" | "write"; expiresInDays?: number }): Promise<CreatedApiTokenDto>;
   revokeApiToken(id: string): Promise<void>;
@@ -473,6 +475,9 @@ export function createApiClient(options: ApiClientOptions): DomainApiClient {
         method: "PUT",
         body: JSON.stringify(patch),
       });
+    },
+    async requestDigestSend() {
+      await request<unknown>(`/digest/send`, { method: "POST" });
     },
     async listApiTokens() {
       const body = await request<{ tokens: ApiTokenDto[] }>(`/api-tokens`);

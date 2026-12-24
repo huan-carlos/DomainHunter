@@ -399,3 +399,24 @@ test("getChanges chama /domains/:id/changes e devolve a lista", async () => {
   assert.deepEqual(await client.getChanges("a b"), changes);
   assert.equal(called, "http://api.test/domains/a%20b/changes");
 });
+
+test("requestDigestSend POSTs /digest/send", async () => {
+  let seen = "";
+  const client = createApiClient({
+    baseUrl: "http://api.test",
+    fetchImpl: async (url, init) => {
+      seen = `${init?.method} ${String(url)}`;
+      return jsonResponse({ status: "queued", requestId: "r1" }, 202);
+    },
+  });
+  await client.requestDigestSend();
+  assert.equal(seen, "POST http://api.test/digest/send");
+});
+
+test("requestDigestSend propaga 409 como ApiError", async () => {
+  const client = createApiClient({
+    baseUrl: "http://api.test",
+    fetchImpl: async () => jsonResponse({ error: "email_not_configured", message: "sem e-mail" }, 409),
+  });
+  await assert.rejects(client.requestDigestSend(), (e: unknown) => (e as { status?: number }).status === 409);
+});
