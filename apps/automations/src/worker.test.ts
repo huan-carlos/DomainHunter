@@ -1,14 +1,16 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
+  collectWeeklyDigestData,
   createInMemoryDatabase,
   migrate,
+  SqliteWeeklyDigestRepository,
   SqliteDomainEventRepository,
   SqliteNotificationRepository,
   SqliteScheduledJobRepository,
   SqliteDomainWatchRepository,
 } from "@domainhunter/domain-core";
-import { createNotificationService } from "@domainhunter/notifications";
+import { createNotificationService, createWeeklyDigestService } from "@domainhunter/notifications";
 import { InMemoryEmailProvider } from "@domainhunter/notifications";
 import { createWorker } from "./worker.ts";
 
@@ -655,5 +657,56 @@ describe("worker draining and INITIAL spacing (B3)", () => {
     await initialCheckHandler(db, undefined, { whois: async () => { throw new Error("offline"); } }, limiter)(job, "2026-08-11T12:00:00.000Z");
     assert.equal(waits, 1);
     assert.equal(wraps, 0, "custom providers are used as given");
+  });
+});
+
+describe("weekly digest in the worker tick", () => {
+  function setup(clockIso: () => string, schedule: { day: number; hour: number } | null) {
+    const db = createInMemoryDatabase();
+    migrate(db);
+    const email = new InMemoryEmailProvider();
+    const repository = new SqliteWeeklyDigestRepository(db);
+    const digest = createWeeklyDigestService({
+      repository,
+      collect: (n) => collectWeeklyDigestData(db, n),
+      email,
+      emailTo: "eu@exemplo.com",
+      schedule,
+      clock: clockIso,
+    });
+    return { db, email, repository, digest };
+  }
+
+  async function runTicks(digest: ReturnType<typeof setup>["digest"], db: ReturnType<typeof setup>["db"], clock: () => string, ticks: number) {
+    const worker = createWorker(
+      { databasePath: ":memory:", pollIntervalMs: 1, workerId: "worker-digest" },
+      { jobs: new SqliteScheduledJobRepository(db), clock, digest },
+    );
+    worker.start();
+    await new Promise((resolve) => setTimeout(resolve, 30 * ticks));
+    await worker.stop();
+  }
+
+  it("sends once when the injected clock reaches the scheduled hour, across many ticks", async () => {
+    // segunda-feira 08:00 em São Paulo
+    const clock = () => "2026-08-10T11:00:00.000Z";
+    const { db, email, digest } = setup(clock, { day: 1, hour: 8 });
+    await runTicks(digest, db, clock, 3);
+    assert.equal(email.sent.length, 1);
+  });
+
+  it("does not send before the scheduled hour", async () => {
+    const clock = () => "2026-08-10T10:00:00.000Z";
+    const { db, email, digest } = setup(clock, { day: 1, hour: 8 });
+    await runTicks(digest, db, clock, 1);
+    assert.equal(email.sent.length, 0);
+  });
+
+  it("serves a manual request even with the schedule off", async () => {
+    const clock = () => "2026-08-12T15:00:00.000Z";
+    const { db, email, repository, digest } = setup(clock, null);
+    repository.requestManual(clock());
+    await runTicks(digest, db, clock, 1);
+    assert.equal(email.sent.length, 1);
   });
 });

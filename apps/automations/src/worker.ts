@@ -1,6 +1,8 @@
 import {
+  collectWeeklyDigestData,
   createDatabase,
   createInitialCheckService,
+  digestScheduleFromEnv,
   migrate,
   SqliteDomainEventRepository,
   SqliteDomainSnapshotRepository,
@@ -9,6 +11,7 @@ import {
   SqliteNotificationRepository,
   SqliteNotificationSettingsRepository,
   SqliteScheduledJobRepository,
+  SqliteWeeklyDigestRepository,
 } from "@domainhunter/domain-core";
 import type {
   Database,
@@ -24,10 +27,12 @@ import {
 } from "@domainhunter/providers";
 import {
   createNotificationService,
+  createWeeklyDigestService,
   smtpConfigFromEnv,
   SmtpEmailProvider,
   webhookProvidersFromEnv,
   type NotificationService,
+  type WeeklyDigestService,
 } from "@domainhunter/notifications";
 import { runReleaseScan } from "./release-scan.ts";
 import {
@@ -66,6 +71,25 @@ export interface WorkerDeps {
   notifications?: NotificationService;
   /** Email delivery batch size per tick (LEX-27). */
   dispatchEmailLimit?: number;
+  /** Resumo semanal por e-mail; construído a partir do ambiente e do banco quando ausente. */
+  digest?: WeeklyDigestService;
+}
+
+/**
+ * Resumo semanal: agenda (`DOMAINHUNTER_WEEKLY_DIGEST_DAY`/`_HOUR`) e o mesmo
+ * SMTP e destinatário dos alertas. Sem agenda válida só atende pedidos manuais.
+ */
+function defaultDigestService(db: Database, clock: () => string): WeeklyDigestService {
+  const config = smtpConfigFromEnv(process.env);
+  const emailTo = process.env.DOMAINHUNTER_NOTIFICATION_EMAIL_TO?.trim();
+  return createWeeklyDigestService({
+    repository: new SqliteWeeklyDigestRepository(db),
+    collect: (nowIso) => collectWeeklyDigestData(db, nowIso),
+    email: config != null ? new SmtpEmailProvider(config) : null,
+    emailTo: emailTo != null && emailTo.length > 0 ? emailTo : null,
+    schedule: digestScheduleFromEnv(process.env, (message) => console.warn(message)),
+    clock,
+  });
 }
 
 /**
@@ -174,6 +198,7 @@ export function createWorker(options: WorkerOptions, deps: WorkerDeps = {}): Wor
   const clock = deps.clock ?? (() => new Date().toISOString());
   const notifications = deps.notifications ?? defaultNotificationService(db, clock);
   const dispatchEmailLimit = deps.dispatchEmailLimit ?? 50;
+  const digest = deps.digest ?? defaultDigestService(db, clock);
   const handlers: Partial<Record<ScheduledJobKind, JobHandler>> = {
     INITIAL: initialCheckHandler(
       db,
@@ -250,6 +275,13 @@ export function createWorker(options: WorkerOptions, deps: WorkerDeps = {}): Wor
     // Webhook channels (ntfy, Discord, Telegram, Apprise) have their own
     // per-channel retry; a failing channel never affects the others.
     await notifications.dispatchPendingWebhooks(dispatchEmailLimit);
+    // Resumo semanal: também independente; um erro aqui nunca para o ciclo.
+    try {
+      await digest.runDue();
+      await digest.runManualRequests();
+    } catch (error) {
+      console.warn(`resumo semanal: ${error instanceof Error ? error.message : "falha inesperada"}`);
+    }
   }
 
   return {
