@@ -102,7 +102,7 @@ export function renderRegisterForm(props: RegisterFormProps): string {
   ${notices}
   <section class="card form-card">
     <p class="hint">Monitore um domínio <strong>.br</strong> já registrado e receba o diagnóstico inicial: estado, expiração e próxima consulta.</p>
-    <form method="post" action="${action}" data-testid="register-form">
+    <form method="post" action="${action}" id="register-form" data-testid="register-form">
       <div class="field">
         <label for="domain">Domínio</label>
         <input
