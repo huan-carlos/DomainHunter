@@ -2,11 +2,15 @@ import {
   collectWeeklyDigestData,
   createDatabase,
   createDnsCheckService,
+  createSslCheckService,
   createInitialCheckService,
   dnsMonitorFromEnv,
   digestScheduleFromEnv,
   migrate,
   scheduleDnsJobs,
+  scheduleMonitorJobs,
+  sslMonitorFromEnv,
+  SqliteSslSnapshotRepository,
   SqliteDnsSnapshotRepository,
   SqliteDomainEventRepository,
   SqliteDomainSnapshotRepository,
@@ -20,6 +24,7 @@ import {
 import type {
   Database,
   DnsMonitorConfig,
+  SslMonitorConfig,
   InitialCheckProviders,
   ScheduledJob,
   ScheduledJobKind,
@@ -27,6 +32,8 @@ import type {
 } from "@domainhunter/domain-core";
 import {
   createDnsClientV1,
+  createSslClientV1,
+  type SslProvider,
   dnsServersFromEnv,
   type DnsProvider,
   createIsavailClientV1,
@@ -85,10 +92,60 @@ export interface WorkerDeps {
   dnsMonitor?: DnsMonitorConfig;
   /** Provider DNS; cliente real (com `DOMAINHUNTER_DNS_SERVERS`) quando ausente. */
   dnsProvider?: DnsProvider;
+  /** Monitoramento de SSL (opt-in); lido do ambiente quando ausente. */
+  sslMonitor?: SslMonitorConfig;
+  /** Provider SSL; cliente real (`node:tls`, porta 443) quando ausente. */
+  sslProvider?: SslProvider;
 }
 
 /** Intervalo mínimo entre varreduras de agendamento de DNS. */
 const DNS_SCHEDULE_EVERY_MS = 60_000;
+
+/**
+ * Handler do job SSL: lê o certificado, compara com o último instantâneo e
+ * entrega os eventos gerados (SSL_CHANGED, SSL_EXPIRING, SSL_INVALID) às
+ * notificações. Usa o mesmo limitador das demais consultas. Falha propaga e o
+ * job é repetido pela fila; nada é gravado nesse caso.
+ */
+export function sslCheckHandler(
+  db: Database,
+  provider: SslProvider,
+  notifications?: NotificationService,
+  limiter?: InitialCheckLimiter,
+): JobHandler {
+  const service = createSslCheckService({
+    watches: new SqliteDomainWatchRepository(db),
+    snapshots: new SqliteSslSnapshotRepository(db),
+    events: new SqliteDomainEventRepository(db),
+    query: async (domain) => {
+      const result = await provider.inspect(domain);
+      return {
+        sourceVersion: result.sourceVersion,
+        queriedAt: result.queriedAt,
+        certificate:
+          result.certificate == null
+            ? null
+            : {
+                fingerprint: result.certificate.fingerprint256,
+                issuer: result.certificate.issuer,
+                subject: result.certificate.subject,
+                sans: result.certificate.sans,
+                validFrom: result.certificate.validFrom,
+                validTo: result.certificate.validTo,
+                authorized: result.certificate.authorized,
+                authorizationError: result.certificate.authorizationError,
+              },
+      };
+    },
+  });
+  return async (job) => {
+    if (limiter) await limiter.wait();
+    const outcome = await service.run(job.domainWatchId);
+    if (outcome.status !== "skipped" && notifications) {
+      for (const event of outcome.events) notifications.processEvent(outcome.watch, event);
+    }
+  };
+}
 
 /**
  * Handler do job DNS: consulta, compara com o último instantâneo e, se mudou,
@@ -255,14 +312,20 @@ export function createWorker(options: WorkerOptions, deps: WorkerDeps = {}): Wor
       })(),
     );
   const dnsHandler = dnsCheckHandler(db, dnsProvider, notifications, limiter);
+  const sslMonitor =
+    deps.sslMonitor ?? sslMonitorFromEnv(process.env, (message) => console.warn(message));
+  const sslHandler = sslCheckHandler(db, deps.sslProvider ?? createSslClientV1(), notifications, limiter);
   const handlers: Partial<Record<ScheduledJobKind, JobHandler>> = {
     INITIAL: initialCheckHandler(db, notifications, undefined, limiter),
     RELEASE_SCAN: releaseScanHandler(db, notifications),
     // Desligado: jobs DNS que sobraram na fila são encerrados sem consultar.
     DNS: dnsMonitor.enabled ? dnsHandler : async () => {},
+    // Idem para SSL (opt-in, desligado por padrão).
+    SSL: sslMonitor.enabled ? sslHandler : async () => {},
     ...deps.handlers,
   };
   let lastDnsSchedule = 0;
+  let lastSslSchedule = 0;
 
   let timer: ReturnType<typeof setInterval> | null = null;
   let running = false;
@@ -320,6 +383,14 @@ export function createWorker(options: WorkerOptions, deps: WorkerDeps = {}): Wor
         scheduleDnsJobs(db, { now, intervalHours: dnsMonitor.intervalHours });
       } catch (error) {
         console.warn(`agendamento de DNS: ${error instanceof Error ? error.message : "falha inesperada"}`);
+      }
+    }
+    if (sslMonitor.enabled && Date.parse(now) - lastSslSchedule >= DNS_SCHEDULE_EVERY_MS) {
+      lastSslSchedule = Date.parse(now);
+      try {
+        scheduleMonitorJobs(db, "SSL", { now, intervalHours: sslMonitor.intervalHours });
+      } catch (error) {
+        console.warn(`agendamento de SSL: ${error instanceof Error ? error.message : "falha inesperada"}`);
       }
     }
     const maxJobs = options.maxJobsPerTick ?? 50;

@@ -6,6 +6,7 @@ import {
   createInMemoryDatabase,
   migrate,
   SqliteDnsSnapshotRepository,
+  SqliteSslSnapshotRepository,
   SqliteDomainEventRepository,
   SqliteDomainSnapshotRepository,
   SqliteEventFeedRepository,
@@ -876,6 +877,75 @@ describe("GET /domains/:id/changes", () => {
       const res = await getJson(port, `/domains/${created.body.id}/changes`);
       assert.equal(res.status, 200);
       assert.deepEqual(res.body.changes, []);
+    } finally {
+      await close();
+    }
+  });
+});
+
+describe("GET /domains/:id/ssl", () => {
+  const cert = (fingerprint: string, validTo: string, authorized = true) => ({
+    fingerprint, issuer: "CN=R3", subject: "CN=domainhunter.com.br", sans: ["domainhunter.com.br"],
+    validFrom: "2029-01-01T00:00:00.000Z", validTo, authorized,
+    authorizationError: authorized ? null : "DEPTH_ZERO_SELF_SIGNED_CERT",
+  });
+  function depsWithSsl(enabled: boolean) {
+    const db = createInMemoryDatabase();
+    migrate(db);
+    const sslSnapshots = new SqliteSslSnapshotRepository(db);
+    const deps = makeDeps({
+      watches: new SqliteDomainWatchRepository(db),
+      events: new SqliteDomainEventRepository(db),
+      jobs: new SqliteScheduledJobRepository(db),
+      sslSnapshots,
+      sslMonitor: () => ({ enabled, intervalHours: 12 }),
+      clock: () => "2030-01-10T00:00:00.000Z",
+    });
+    return { deps, sslSnapshots };
+  }
+
+  it("desligado e sem dados: enabled=false, current=null; 404 para desconhecido; exige leitura", async () => {
+    const { deps } = depsWithSsl(false);
+    const { port, close } = await startApp(deps);
+    try {
+      const created = await postJson(port, "/domains", { domain: "domainhunter.com.br" });
+      const { status, body } = await getJson(port, `/domains/${created.body.id}/ssl`);
+      assert.equal(status, 200);
+      assert.equal(body.enabled, false);
+      assert.equal(body.current, null);
+      assert.deepEqual(body.history, []);
+      assert.equal((await getJson(port, "/domains/nao-existe/ssl")).status, 404);
+    } finally {
+      await close();
+    }
+  });
+
+  it("devolve certificado atual com estado e dias restantes, histórico e valida limit", async () => {
+    const { deps, sslSnapshots } = depsWithSsl(true);
+    const { port, close } = await startApp(deps);
+    try {
+      const created = await postJson(port, "/domains", { domain: "domainhunter.com.br" });
+      const id = created.body.id as string;
+      sslSnapshots.record(id, cert("AA", "2030-03-01T00:00:00.000Z"), "2030-01-01T00:00:00.000Z");
+      sslSnapshots.record(id, cert("BB", "2030-01-15T00:00:00.000Z"), "2030-01-05T00:00:00.000Z");
+      const res = await getJson(port, `/domains/${id}/ssl`);
+      assert.equal(res.body.enabled, true);
+      assert.equal(res.body.intervalHours, 12);
+      assert.equal(res.body.current.state, "expiring");
+      assert.equal(res.body.current.daysRemaining, 5);
+      assert.equal(res.body.current.certificate.fingerprint, "BB");
+      assert.deepEqual(res.body.history.map((h: any) => [h.fingerprint, h.state]), [["BB", "expiring"], ["AA", "valid"]]);
+      assert.equal((await getJson(port, `/domains/${id}/ssl?limit=1`)).body.history.length, 1);
+      for (const bad of ["0", "51", "abc"]) {
+        const bad400 = await getJson(port, `/domains/${id}/ssl?limit=${bad}`);
+        assert.equal(bad400.status, 400, bad);
+        assert.equal(bad400.body.error, "invalid_limit");
+      }
+      sslSnapshots.record(id, null, "2030-01-09T00:00:00.000Z");
+      const none = await getJson(port, `/domains/${id}/ssl`);
+      assert.equal(none.body.current.state, "none");
+      assert.equal(none.body.current.certificate, null);
+      assert.equal(none.body.current.daysRemaining, null);
     } finally {
       await close();
     }

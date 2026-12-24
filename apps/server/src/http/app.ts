@@ -20,6 +20,7 @@
  *   GET  /domains/:id/timeline — audit event timeline (RF-017, AC10)
  *   GET  /domains/:id/changes — alterações observadas entre consultas WHOIS/RDAP
  *   GET  /domains/:id/dns    — DNS atual e histórico de mudanças (monitoramento opt-in)
+ *   GET  /domains/:id/ssl    — certificado SSL atual e histórico (monitoramento opt-in)
  *   POST /domains/:id/check  — manual immediate check (enqueue job, RF-027)
  *   PATCH /domains/:id       — pause/resume monitoring (RF-022), tags and notes
  *   DELETE /domains/:id      — stop/remove monitoring (RF-023)
@@ -65,6 +66,9 @@ import {
   observedChanges,
   dnsHistory,
   type DnsSnapshotRepository,
+  sslDaysRemaining,
+  sslState,
+  type SslSnapshotRepository,
   type TagRepository,
   type WeeklyDigestRepository,
   normalizeNotes,
@@ -104,6 +108,10 @@ export interface DomainAppDeps {
   dnsSnapshots?: DnsSnapshotRepository;
   /** Configuração do monitoramento de DNS (padrão: desligado, 24 h). */
   dnsMonitor?: () => { enabled: boolean; intervalHours: number };
+  /** Instantâneos de SSL (`GET /domains/:id/ssl`). */
+  sslSnapshots?: SslSnapshotRepository;
+  /** Configuração do monitoramento de SSL (padrão: desligado, 24 h). */
+  sslMonitor?: () => { enabled: boolean; intervalHours: number };
   /** Aggregated dashboard statistics (`GET /stats`). */
   stats?: StatsRepository;
   /** Pedidos de envio do resumo semanal (`POST /digest/send`); o worker envia. */
@@ -831,6 +839,52 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
     });
   }
 
+  /** Certificado SSL atual e histórico; `enabled` informa se o monitoramento está ligado. */
+  function handleGetSsl(id: string, url: URL, res: ServerResponse): void {
+    const watch = deps.watches.findById(id);
+    if (!watch) {
+      sendJson(res, 404, { error: "not_found", id });
+      return;
+    }
+    let limit = 20;
+    const rawLimit = url.searchParams.get("limit");
+    if (rawLimit != null) {
+      if (!/^\d+$/.test(rawLimit) || Number(rawLimit) < 1 || Number(rawLimit) > 50) {
+        sendJson(res, 400, {
+          error: "invalid_limit",
+          message: "limit deve ser um inteiro de 1 a 50",
+        });
+        return;
+      }
+      limit = Number(rawLimit);
+    }
+    const config = deps.sslMonitor?.() ?? { enabled: false, intervalHours: 24 };
+    const now = deps.clock?.() ?? new Date().toISOString();
+    const stored = deps.sslSnapshots?.findByDomainWatchId(id) ?? [];
+    const current = stored[0];
+    sendJson(res, 200, {
+      domainId: id,
+      enabled: config.enabled,
+      intervalHours: config.intervalHours,
+      current:
+        current != null
+          ? {
+              observedAt: current.observedAt,
+              state: sslState(current.certificate, now),
+              daysRemaining:
+                current.certificate != null ? sslDaysRemaining(current.certificate.validTo, now) : null,
+              certificate: current.certificate,
+            }
+          : null,
+      history: stored.slice(0, limit).map((snap) => ({
+        observedAt: snap.observedAt,
+        state: sslState(snap.certificate, snap.observedAt),
+        fingerprint: snap.certificate?.fingerprint ?? null,
+        validTo: snap.certificate?.validTo ?? null,
+      })),
+    });
+  }
+
   /** Dashboard notifications for a domain (RF-020, LEX-27). */
   function handleGetNotifications(id: string, _req: IncomingMessage, res: ServerResponse): void {
     const watch = deps.watches.findById(id);
@@ -1144,6 +1198,12 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
         const dnsMatch = path.match(/^\/domains\/([^/]+)\/dns$/);
         if (method === "GET" && dnsMatch) {
           handleGetDns(decodeURIComponent(dnsMatch[1] ?? ""), url, res);
+          return;
+        }
+
+        const sslMatch = path.match(/^\/domains\/([^/]+)\/ssl$/);
+        if (method === "GET" && sslMatch) {
+          handleGetSsl(decodeURIComponent(sslMatch[1] ?? ""), url, res);
           return;
         }
 

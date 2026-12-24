@@ -5,6 +5,7 @@ import {
   createDatabase,
   createInMemoryDatabase,
   SqliteDnsSnapshotRepository,
+  SqliteSslSnapshotRepository,
   migrate,
   SqliteWeeklyDigestRepository,
   SqliteDomainEventRepository,
@@ -14,7 +15,7 @@ import {
 } from "@domainhunter/domain-core";
 import { createNotificationService, createWeeklyDigestService } from "@domainhunter/notifications";
 import { InMemoryEmailProvider } from "@domainhunter/notifications";
-import { createMockDnsProvider } from "@domainhunter/providers";
+import { createMockDnsProvider, createMockSslProvider, type SslCertificate } from "@domainhunter/providers";
 import { createWorker } from "./worker.ts";
 
 function insertWatch(db: ReturnType<typeof createInMemoryDatabase>, overrides: Partial<{ id: string; domain: string; status: string; priority: string }> = {}) {
@@ -816,6 +817,130 @@ describe("monitoramento de DNS no worker", () => {
       };
       assert.equal(job.status, "PENDING");
       assert.match(job.last_error, /servidor DNS caiu/);
+      db.close();
+    });
+  });
+});
+
+describe("monitoramento de SSL no worker", () => {
+  async function withDbFile<T>(run: (path: string) => Promise<T>): Promise<T> {
+    const { mkdtempSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const dir = mkdtempSync(join(tmpdir(), "dh-ssl-"));
+    try {
+      return await run(join(dir, "t.sqlite"));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  function seed(path: string) {
+    const db = createDatabase(path);
+    migrate(db);
+    const watch = new SqliteDomainWatchRepository(db).create({
+      domain: "ssl.com.br",
+      userId: null,
+      status: "REGISTERED",
+      priority: "LOW",
+      nextCheckAt: "2026-08-11T12:00:00.000Z",
+    });
+    return { db, watch };
+  }
+
+  const cert = (over: Partial<SslCertificate> = {}): SslCertificate => ({
+    issuer: "CN=R3",
+    subject: "CN=ssl.com.br",
+    sans: ["ssl.com.br"],
+    validFrom: "2026-06-01T00:00:00.000Z",
+    validTo: "2026-11-01T00:00:00.000Z",
+    fingerprint256: "AA:01",
+    authorized: true,
+    authorizationError: null,
+    ...over,
+  });
+  const base = { pollIntervalMs: 1_000_000, workerId: "w-ssl", initialCheckMinIntervalMs: 0 };
+  const on = { enabled: true, intervalHours: 24 };
+
+  async function tick(
+    path: string,
+    now: string,
+    responses: Record<string, SslCertificate | null | Error>,
+    enabled = true,
+  ) {
+    const sslProvider = createMockSslProvider(responses, () => now);
+    const worker = createWorker(
+      { databasePath: path, ...base },
+      { clock: () => now, sslMonitor: { ...on, enabled }, dnsMonitor: { enabled: false, intervalHours: 24 }, sslProvider },
+    );
+    worker.start();
+    await worker.stop();
+    return sslProvider;
+  }
+
+  it("ligado: linha de base, depois SSL_CHANGED, SSL_EXPIRING e SSL_INVALID com notificação no painel", async () => {
+    await withDbFile(async (path) => {
+      const { db, watch } = seed(path);
+      const events = new SqliteDomainEventRepository(db);
+      const sslEvents = () => events.findByDomainWatchId(watch.id).filter((e) => e.type.startsWith("SSL_"));
+      const first = await tick(path, "2026-08-11T12:00:00.000Z", { "ssl.com.br": cert() });
+      assert.equal(first.calls.length, 1);
+      assert.equal(sslEvents().length, 0);
+      assert.equal(new SqliteSslSnapshotRepository(db).findByDomainWatchId(watch.id).length, 1);
+
+      // No dia seguinte: certificado novo, autoassinado e a 5 dias do fim.
+      await tick(path, "2026-08-12T13:00:00.000Z", {
+        "ssl.com.br": cert({
+          fingerprint256: "BB:02",
+          validTo: "2026-08-17T00:00:00.000Z",
+          authorized: false,
+          authorizationError: "DEPTH_ZERO_SELF_SIGNED_CERT",
+        }),
+      });
+      assert.deepEqual(sslEvents().map((e) => e.type).sort(), ["SSL_CHANGED", "SSL_EXPIRING", "SSL_INVALID"]);
+      const panel = new SqliteNotificationRepository(db)
+        .findByDomainWatchId(watch.id)
+        .filter((n) => n.channel === "dashboard");
+      assert.equal(panel.length, 3);
+      db.close();
+    });
+  });
+
+  it("sem HTTPS: 'sem certificado' sem evento; erro transitório mantém o último instantâneo", async () => {
+    await withDbFile(async (path) => {
+      const { db, watch } = seed(path);
+      const snaps = new SqliteSslSnapshotRepository(db);
+      await tick(path, "2026-08-11T12:00:00.000Z", { "ssl.com.br": cert() });
+      await tick(path, "2026-08-12T13:00:00.000Z", { "ssl.com.br": new Error("ECONNRESET") });
+      assert.equal(snaps.findByDomainWatchId(watch.id).length, 1);
+      assert.notEqual(snaps.latest(watch.id)!.certificate, null);
+      const job = db
+        .prepare("SELECT status, last_error FROM scheduled_jobs WHERE kind = 'SSL' ORDER BY created_at DESC")
+        .get() as { status: string; last_error: string };
+      assert.equal(job.status, "PENDING");
+      assert.match(job.last_error, /ECONNRESET/);
+      db.close();
+    });
+    await withDbFile(async (path) => {
+      const { db, watch } = seed(path);
+      await tick(path, "2026-08-11T12:00:00.000Z", {});
+      assert.equal(new SqliteSslSnapshotRepository(db).latest(watch.id)!.certificate, null);
+      assert.equal(
+        new SqliteDomainEventRepository(db).findByDomainWatchId(watch.id).filter((e) => e.type.startsWith("SSL_")).length,
+        0,
+      );
+      db.close();
+    });
+  });
+
+  it("desligado (padrão): não agenda nem consulta nada", async () => {
+    await withDbFile(async (path) => {
+      const { db, watch } = seed(path);
+      const mock = await tick(path, "2026-08-11T12:00:00.000Z", {}, false);
+      assert.equal(mock.calls.length, 0);
+      const row = db.prepare("SELECT COUNT(*) AS n FROM scheduled_jobs WHERE kind = 'SSL'").get() as { n: number };
+      assert.equal(row.n, 0);
+      assert.equal(new SqliteSslSnapshotRepository(db).findByDomainWatchId(watch.id).length, 0);
       db.close();
     });
   });
