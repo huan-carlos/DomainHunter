@@ -18,6 +18,7 @@
  *   POST /notification-preferences/bulk         — one rule for many domains
  *   GET  /domains/:id        — detail (state, dates, monitoring)
  *   GET  /domains/:id/timeline — audit event timeline (RF-017, AC10)
+ *   GET  /domains/:id/changes — alterações observadas entre consultas WHOIS/RDAP
  *   POST /domains/:id/check  — manual immediate check (enqueue job, RF-027)
  *   PATCH /domains/:id       — pause/resume monitoring (RF-022), tags and notes
  *   DELETE /domains/:id      — stop/remove monitoring (RF-023)
@@ -51,6 +52,8 @@ import {
   type ReleaseProcessRepository,
   type ScheduledJobRepository,
   type StatsRepository,
+  type DomainSnapshotRepository,
+  observedChanges,
   type TagRepository,
   normalizeNotes,
   normalizeTags,
@@ -83,6 +86,8 @@ export interface DomainAppDeps {
   activeChannels?: () => NotificationChannel[];
   /** Per-domain tags (also used by filters and import/export). */
   tags?: TagRepository;
+  /** Instantâneos WHOIS/RDAP (`GET /domains/:id/changes`). */
+  snapshots?: DomainSnapshotRepository;
   /** Aggregated dashboard statistics (`GET /stats`). */
   stats?: StatsRepository;
   /** Release processes, used by the calendar export. */
@@ -542,6 +547,7 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
           : {}),
         ...(deps.settings != null ? { settings: deps.settings } : {}),
         ...(deps.tags != null ? { tags: deps.tags } : {}),
+        ...(deps.snapshots != null ? { snapshots: deps.snapshots } : {}),
       });
     } catch (error) {
       if (error instanceof BrDomainError) {
@@ -593,6 +599,7 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
               : {}),
             ...(deps.settings != null ? { settings: deps.settings } : {}),
             ...(deps.tags != null ? { tags: deps.tags } : {}),
+            ...(deps.snapshots != null ? { snapshots: deps.snapshots } : {}),
           },
           { ...options, deferInitialCheck: true },
         ),
@@ -723,6 +730,29 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
       domainId: id,
       events: deps.events.findByDomainWatchId(id).map(serializeEvent),
     });
+  }
+
+  /** Alterações observadas entre consultas bem-sucedidas (WHOIS/RDAP). */
+  function handleGetChanges(id: string, url: URL, res: ServerResponse): void {
+    const watch = deps.watches.findById(id);
+    if (!watch) {
+      sendJson(res, 404, { error: "not_found", id });
+      return;
+    }
+    let limit = 20;
+    const rawLimit = url.searchParams.get("limit");
+    if (rawLimit != null) {
+      if (!/^\d+$/.test(rawLimit) || Number(rawLimit) < 1 || Number(rawLimit) > 100) {
+        sendJson(res, 400, {
+          error: "invalid_limit",
+          message: "limit deve ser um inteiro de 1 a 100",
+        });
+        return;
+      }
+      limit = Number(rawLimit);
+    }
+    const stored = deps.snapshots?.findByDomainWatchId(id) ?? [];
+    sendJson(res, 200, { domainId: id, changes: observedChanges(stored, limit) });
   }
 
   /** Dashboard notifications for a domain (RF-020, LEX-27). */
@@ -972,6 +1002,12 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
         const timelineMatch = path.match(/^\/domains\/([^/]+)\/timeline$/);
         if (method === "GET" && timelineMatch) {
           handleGetTimeline(decodeURIComponent(timelineMatch[1] ?? ""), req, res);
+          return;
+        }
+
+        const changesMatch = path.match(/^\/domains\/([^/]+)\/changes$/);
+        if (method === "GET" && changesMatch) {
+          handleGetChanges(decodeURIComponent(changesMatch[1] ?? ""), url, res);
           return;
         }
 
