@@ -61,6 +61,19 @@ export interface TimelineDto {
   events: DomainEventDto[];
 }
 
+/** Uma alteração observada (`GET /domains/:id/changes`). */
+export interface ObservedChangeDto {
+  observedAt: string;
+  source: string;
+  changes: {
+    campo: string;
+    antes: string | boolean | string[] | null;
+    depois: string | boolean | string[] | null;
+    adicionados?: string[];
+    removidos?: string[];
+  }[];
+}
+
 /** Wire shape of a dashboard notification (RF-020, `serializeDashboardNotification`). */
 export interface NotificationDto {
   id: string;
@@ -168,6 +181,8 @@ export interface DomainApiClient {
   listTags(): Promise<string[]>;
   getDomain(id: string): Promise<DomainWatchDto>;
   getTimeline(id: string): Promise<DomainEventDto[]>;
+  /** Alterações observadas entre consultas (`GET /domains/:id/changes`). */
+  getChanges(id: string): Promise<ObservedChangeDto[]>;
   registerDomain(domain: string): Promise<RegisterDomainOutcome>;
   requestCheck(id: string): Promise<void>;
   setMonitoringState(id: string, state: "ACTIVE" | "PAUSED"): Promise<void>;
@@ -316,6 +331,12 @@ export function createApiClient(options: ApiClientOptions): DomainApiClient {
     async getTimeline(id: string) {
       const dto = await request<TimelineDto>(`/domains/${encodeURIComponent(id)}/timeline`);
       return dto.events;
+    },
+    async getChanges(id: string) {
+      const dto = await request<{ changes: ObservedChangeDto[] }>(
+        `/domains/${encodeURIComponent(id)}/changes`,
+      );
+      return dto.changes;
     },
     async registerDomain(domain: string): Promise<RegisterDomainOutcome> {
       let res: Response;

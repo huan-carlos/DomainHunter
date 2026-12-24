@@ -15,7 +15,7 @@ import {
   type MonitoringPhase,
   type WatchPriority,
 } from "@domainhunter/domain-core";
-import type { DomainEventDto, DomainWatchDto, PreferenceMatrixDto } from "./api.ts";
+import type { DomainEventDto, DomainWatchDto, ObservedChangeDto, PreferenceMatrixDto } from "./api.ts";
 import { renderDomainPreferencesCard } from "./preferences-page.ts";
 import { EVENT_TYPE_LABELS } from "./labels.ts";
 import {
@@ -32,6 +32,8 @@ export { formatDateTime } from "./design-system.ts";
 export interface DomainPageProps {
   watch: DomainWatchDto;
   events: DomainEventDto[];
+  /** Alterações observadas entre consultas WHOIS/RDAP (mais novas primeiro). */
+  changes?: ObservedChangeDto[];
   /** Base URL used to build the action form targets (same-origin web server). */
   actionBase: string;
   /** Official registrar flow URL ("Registrar domínio", RF-032). */
@@ -141,6 +143,58 @@ function timelineRow(event: DomainEventDto): string {
     <span class="timeline-type">${escapeHtml(EVENT_TYPE_LABELS[event.type] ?? event.type)}</span>
     ${change}
   </li>`;
+}
+
+const CHANGE_FIELD_LABELS: Record<string, string> = {
+  exists: "Registro existe",
+  owner: "Titular",
+  ownerId: "Identificador do titular",
+  expiresAt: "Expiração",
+  createdAt: "Criação",
+  changedAt: "Última alteração no registro",
+  status: "Status (EPP)",
+  nameServers: "Servidores DNS",
+};
+
+const DATE_FIELDS = new Set(["expiresAt", "createdAt", "changedAt"]);
+
+function changeValue(campo: string, value: string | boolean | string[] | null): string {
+  if (value == null || (Array.isArray(value) && value.length === 0)) return "—";
+  if (typeof value === "boolean") return value ? "sim" : "não";
+  if (Array.isArray(value)) return value.join(", ");
+  return DATE_FIELDS.has(campo) ? formatDateTime(value) : value;
+}
+
+function changeLine(change: ObservedChangeDto["changes"][number]): string {
+  const label = CHANGE_FIELD_LABELS[change.campo] ?? change.campo;
+  let detail = "";
+  if (change.adicionados != null || change.removidos != null) {
+    const parts: string[] = [];
+    if ((change.adicionados ?? []).length > 0) parts.push(`adicionados: ${change.adicionados!.join(", ")}`);
+    if ((change.removidos ?? []).length > 0) parts.push(`removidos: ${change.removidos!.join(", ")}`);
+    detail = ` <span class="muted">(${escapeHtml(parts.join("; "))})</span>`;
+  }
+  return `<li><strong>${escapeHtml(label)}:</strong> ${escapeHtml(changeValue(change.campo, change.antes))} → ${escapeHtml(changeValue(change.campo, change.depois))}${detail}</li>`;
+}
+
+/** Seção "Alterações observadas": antes → depois por consulta (tudo escapado). */
+export function renderChangesCard(changes: ObservedChangeDto[]): string {
+  const body =
+    changes.length > 0
+      ? changes
+          .map((entry) => {
+            const source = SOURCE_LABELS[entry.source] ?? entry.source;
+            return `<div class="change-entry" data-testid="change-entry">
+        <p><time>${escapeHtml(formatDateTime(entry.observedAt))}</time> · ${escapeHtml(source)}</p>
+        <ul>${entry.changes.map(changeLine).join("")}</ul>
+      </div>`;
+          })
+          .join("")
+      : `<p class="muted" data-testid="changes-empty">Nenhuma alteração observada ainda. As mudanças aparecem aqui quando uma consulta bem-sucedida trouxer dados diferentes da anterior.</p>`;
+  return `<section class="card" data-testid="changes-card">
+    <h2>Alterações observadas</h2>
+    ${body}
+  </section>`;
 }
 
 function monitoringActions(watch: DomainWatchDto, actionBase: string): string {
@@ -320,6 +374,8 @@ export function renderDomainPage(props: DomainPageProps): string {
       <a class="button button--ghost" href="${escapeHtml(registrarUrl)}" target="_blank" rel="noopener noreferrer">Registrar domínio (Registro.br) ↗</a>
     </div>
   </section>
+
+  ${renderChangesCard(props.changes ?? [])}
 
   <section class="card">
     <h2>Linha do tempo</h2>

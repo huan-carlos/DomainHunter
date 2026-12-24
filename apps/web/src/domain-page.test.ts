@@ -190,3 +190,28 @@ describe("tags and notes section", () => {
     assert.match(html, /Sem notas/);
   });
 });
+
+describe("renderChangesCard", () => {
+  it("mostra antes → depois, listas adicionadas/removidas e datas legíveis", async () => {
+    const { renderChangesCard } = await import("./domain-page.ts");
+    const html = renderChangesCard([
+      {
+        observedAt: "2026-08-11T12:00:00.000Z",
+        source: "rdap",
+        changes: [
+          { campo: "expiresAt", antes: "2026-09-01T00:00:00.000Z", depois: "2027-09-01T00:00:00.000Z" },
+          {
+            campo: "nameServers",
+            antes: ["a.ns"],
+            depois: ["b.ns"],
+            adicionados: ["b.ns"],
+            removidos: ["a.ns"],
+          },
+        ],
+      },
+    ]);
+    assert.match(html, /RDAP/);
+    assert.match(html, /Expiração:<\/strong> 01\/09\/2026.* → 01\/09\/2027/);
+    assert.match(html, /adicionados: b\.ns; removidos: a\.ns/);
+  });
+});

@@ -87,6 +87,9 @@ function makeApi(overrides: Partial<DomainApiClient> = {}): DomainApiClient {
     async getTimeline() {
       return [makeEvent()];
     },
+    async getChanges() {
+      return [];
+    },
     async registerDomain(domain: string): Promise<RegisterDomainOutcome> {
       return {
         kind: "created",
@@ -421,6 +424,46 @@ describe("web app routes", () => {
       assert.match(body, /Pausar/);
       assert.match(body, /Encerrar monitoramento/);
       assert.match(body, /ISAVAIL/);
+    } finally {
+      await close();
+    }
+  });
+
+  it("GET /domains/:id mostra Alterações observadas (vazia e com itens escapados)", async () => {
+    const empty = await startApp(makeApi());
+    try {
+      const { body } = await get(empty.port, "/domains/watch-1");
+      assert.match(body, /Alterações observadas/);
+      assert.match(body, /Nenhuma alteração observada ainda/);
+    } finally {
+      await empty.close();
+    }
+    const api = makeApi({
+      getChanges: async () => [
+        {
+          observedAt: "2026-08-11T12:00:00.000Z",
+          source: "whois",
+          changes: [{ campo: "owner", antes: "<b>A</b>", depois: "B & Cia" }],
+        },
+      ],
+    });
+    const { port, close } = await startApp(api);
+    try {
+      const { body } = await get(port, "/domains/watch-1");
+      assert.match(body, /Titular:<\/strong> &lt;b&gt;A&lt;\/b&gt; → B &amp; Cia/);
+      assert.doesNotMatch(body, /<b>A<\/b>/);
+    } finally {
+      await close();
+    }
+  });
+
+  it("GET /domains/:id continua abrindo quando a API de alterações falha", async () => {
+    const api = makeApi({ getChanges: async () => Promise.reject(new Error("boom")) });
+    const { port, close } = await startApp(api);
+    try {
+      const { status, body } = await get(port, "/domains/watch-1");
+      assert.equal(status, 200);
+      assert.match(body, /Nenhuma alteração observada ainda/);
     } finally {
       await close();
     }

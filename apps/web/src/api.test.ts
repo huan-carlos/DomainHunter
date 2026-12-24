@@ -385,3 +385,17 @@ test("token management client maps the API payloads", async () => {
   assert.equal((await client.createApiToken({ name: "ci", scope: "write", expiresInDays: 7 })).token, "dh_secret");
   await client.revokeApiToken("a/b");
 });
+
+test("getChanges chama /domains/:id/changes e devolve a lista", async () => {
+  const changes = [{ observedAt: "2026-08-11T12:00:00.000Z", source: "whois", changes: [] }];
+  let called = "";
+  const client = createApiClient({
+    baseUrl: "http://api.test",
+    fetchImpl: async (url) => {
+      called = String(url);
+      return jsonResponse({ domainId: "a b", changes });
+    },
+  });
+  assert.deepEqual(await client.getChanges("a b"), changes);
+  assert.equal(called, "http://api.test/domains/a%20b/changes");
+});
