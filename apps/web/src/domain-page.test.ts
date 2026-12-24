@@ -215,3 +215,21 @@ describe("renderChangesCard", () => {
     assert.match(html, /adicionados: b\.ns; removidos: a\.ns/);
   });
 });
+
+describe("renderDnsCard", () => {
+  it("cobre desligado, aguardando, indisponível e com dados (escapado)", async () => {
+    const { renderDnsCard } = await import("./domain-page.ts");
+    assert.match(renderDnsCard({ enabled: false, intervalHours: 24, current: null, history: [] }), /dns-disabled/);
+    assert.match(renderDnsCard({ enabled: true, intervalHours: 6, current: null, history: [] }), /Aguardando a primeira consulta de DNS \(a cada 6 h\)/);
+    assert.match(renderDnsCard(null), /dns-unavailable/);
+    const html = renderDnsCard({
+      enabled: true,
+      intervalHours: 24,
+      current: { observedAt: "2026-08-11T12:00:00.000Z", records: { NS: ["a.ns"], MX: ["10 <b>x</b>"] } },
+      history: [],
+    });
+    assert.match(html, /dns-no-changes/);
+    assert.match(html, /10 &lt;b&gt;x&lt;\/b&gt;/);
+    assert.doesNotMatch(html, /<b>x<\/b>/);
+  });
+});

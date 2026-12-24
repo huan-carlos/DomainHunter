@@ -74,6 +74,17 @@ export interface ObservedChangeDto {
   }[];
 }
 
+/** DNS atual e histórico (`GET /domains/:id/dns`). */
+export interface DnsDto {
+  enabled: boolean;
+  intervalHours: number;
+  current: { observedAt: string; records: Record<string, string[]> } | null;
+  history: {
+    observedAt: string;
+    changes: { tipo: string; antes: string[]; depois: string[]; adicionados: string[]; removidos: string[] }[];
+  }[];
+}
+
 /** Wire shape of a dashboard notification (RF-020, `serializeDashboardNotification`). */
 export interface NotificationDto {
   id: string;
@@ -183,6 +194,8 @@ export interface DomainApiClient {
   getTimeline(id: string): Promise<DomainEventDto[]>;
   /** Alterações observadas entre consultas (`GET /domains/:id/changes`). */
   getChanges(id: string): Promise<ObservedChangeDto[]>;
+  /** DNS atual e histórico de mudanças (`GET /domains/:id/dns`). */
+  getDns(id: string): Promise<DnsDto>;
   registerDomain(domain: string): Promise<RegisterDomainOutcome>;
   requestCheck(id: string): Promise<void>;
   setMonitoringState(id: string, state: "ACTIVE" | "PAUSED"): Promise<void>;
@@ -341,6 +354,9 @@ export function createApiClient(options: ApiClientOptions): DomainApiClient {
         `/domains/${encodeURIComponent(id)}/changes`,
       );
       return dto.changes;
+    },
+    async getDns(id: string) {
+      return request<DnsDto>(`/domains/${encodeURIComponent(id)}/dns`);
     },
     async registerDomain(domain: string): Promise<RegisterDomainOutcome> {
       let res: Response;

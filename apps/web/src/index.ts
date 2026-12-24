@@ -824,10 +824,11 @@ export function createWebApp(options: WebAppOptions): WebApp {
         const domainsMatch = path.match(/^\/domains\/([^/]+)$/);
         if (domainsMatch && method === "GET") {
           const id = decodeURIComponent(domainsMatch[1] ?? "");
-          const [watch, events, changes, preferences] = await Promise.all([
+          const [watch, events, changes, dns, preferences] = await Promise.all([
             options.api.getDomain(id),
             options.api.getTimeline(id),
             options.api.getChanges(id).catch(() => []),
+            options.api.getDns(id).catch(() => null),
             options.api.getDomainNotificationPreferences(id).catch(() => null),
           ]);
           sendHtml(
@@ -837,6 +838,7 @@ export function createWebApp(options: WebAppOptions): WebApp {
               watch,
               events,
               changes,
+              dns,
               actionBase,
               registrarUrl,
               preferences,

@@ -421,3 +421,17 @@ test("requestDigestSend propaga 409 como ApiError", async () => {
   });
   await assert.rejects(client.requestDigestSend(), (e: unknown) => (e as { status?: number }).status === 409);
 });
+
+test("getDns chama /domains/:id/dns e devolve o corpo", async () => {
+  const dto = { enabled: true, intervalHours: 24, current: null, history: [] };
+  let called = "";
+  const client = createApiClient({
+    baseUrl: "http://api.test",
+    fetchImpl: async (url) => {
+      called = String(url);
+      return jsonResponse({ domainId: "a b", ...dto });
+    },
+  });
+  assert.equal((await client.getDns("a b")).enabled, true);
+  assert.equal(called, "http://api.test/domains/a%20b/dns");
+});

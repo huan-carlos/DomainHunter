@@ -90,6 +90,9 @@ function makeApi(overrides: Partial<DomainApiClient> = {}): DomainApiClient {
     async getChanges() {
       return [];
     },
+    async getDns() {
+      return { enabled: false, intervalHours: 24, current: null, history: [] };
+    },
     async registerDomain(domain: string): Promise<RegisterDomainOutcome> {
       return {
         kind: "created",
@@ -456,6 +459,52 @@ describe("web app routes", () => {
       const { body } = await get(port, "/domains/watch-1");
       assert.match(body, /Titular:<\/strong> &lt;b&gt;A&lt;\/b&gt; → B &amp; Cia/);
       assert.doesNotMatch(body, /<b>A<\/b>/);
+    } finally {
+      await close();
+    }
+  });
+
+  it("GET /domains/:id mostra a seção DNS: desligado, registros escapados e API indisponível", async () => {
+    let port = 0;
+    let close = async () => {};
+    ({ port, close } = await startApp(makeApi()));
+    try {
+      const { body } = await get(port, "/domains/watch-1");
+      assert.match(body, /data-testid="dns-disabled"/);
+      assert.match(body, /DOMAINHUNTER_DNS_MONITOR=true/);
+    } finally {
+      await close();
+    }
+    ({ port, close } = await startApp(
+      makeApi({
+        getDns: async () => ({
+          enabled: true,
+          intervalHours: 24,
+          current: { observedAt: "2026-08-11T12:00:00.000Z", records: { A: ["1.1.1.1"], TXT: ["<script>x</script>"] } },
+          history: [
+            {
+              observedAt: "2026-08-11T12:00:00.000Z",
+              changes: [{ tipo: "A", antes: [], depois: ["1.1.1.1"], adicionados: ["1.1.1.1"], removidos: [] }],
+            },
+          ],
+        }),
+      }),
+    ));
+    try {
+      const { body } = await get(port, "/domains/watch-1");
+      assert.match(body, /<code>1\.1\.1\.1<\/code>/);
+      assert.match(body, /&lt;script&gt;x&lt;\/script&gt;/);
+      assert.doesNotMatch(body, /<script>x<\/script>/);
+      assert.match(body, /data-testid="dns-change"/);
+      assert.match(body, /adicionados: 1\.1\.1\.1/);
+    } finally {
+      await close();
+    }
+    ({ port, close } = await startApp(makeApi({ getDns: async () => Promise.reject(new Error("boom")) })));
+    try {
+      const { status, body } = await get(port, "/domains/watch-1");
+      assert.equal(status, 200);
+      assert.match(body, /data-testid="dns-unavailable"/);
     } finally {
       await close();
     }

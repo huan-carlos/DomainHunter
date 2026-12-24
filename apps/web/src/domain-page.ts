@@ -15,7 +15,7 @@ import {
   type MonitoringPhase,
   type WatchPriority,
 } from "@domainhunter/domain-core";
-import type { DomainEventDto, DomainWatchDto, ObservedChangeDto, PreferenceMatrixDto } from "./api.ts";
+import type { DnsDto, DomainEventDto, DomainWatchDto, ObservedChangeDto, PreferenceMatrixDto } from "./api.ts";
 import { renderDomainPreferencesCard } from "./preferences-page.ts";
 import { EVENT_TYPE_LABELS } from "./labels.ts";
 import {
@@ -34,6 +34,8 @@ export interface DomainPageProps {
   events: DomainEventDto[];
   /** Alterações observadas entre consultas WHOIS/RDAP (mais novas primeiro). */
   changes?: ObservedChangeDto[];
+  /** DNS atual e mudanças (`GET /domains/:id/dns`); null quando a API não respondeu. */
+  dns?: DnsDto | null;
   /** Base URL used to build the action form targets (same-origin web server). */
   actionBase: string;
   /** Official registrar flow URL ("Registrar domínio", RF-032). */
@@ -194,6 +196,55 @@ export function renderChangesCard(changes: ObservedChangeDto[]): string {
       : `<p class="muted" data-testid="changes-empty">Nenhuma alteração observada ainda. As mudanças aparecem aqui quando uma consulta bem-sucedida trouxer dados diferentes da anterior.</p>`;
   return `<section class="card" data-testid="changes-card">
     <h2>Alterações observadas</h2>
+    ${body}
+  </section>`;
+}
+
+const DNS_TYPE_ORDER = ["A", "AAAA", "MX", "NS", "TXT", "CNAME"];
+
+/** Seção "DNS": registros atuais e mudanças; mensagem quando o monitoramento está desligado (tudo escapado). */
+export function renderDnsCard(dns: DnsDto | null | undefined): string {
+  let body: string;
+  if (dns == null) {
+    body = `<p class="muted" data-testid="dns-unavailable">Não foi possível carregar os dados de DNS agora.</p>`;
+  } else if (!dns.enabled) {
+    body = `<p class="muted" data-testid="dns-disabled">O monitoramento de DNS está desligado. Para ligar, defina <code>DOMAINHUNTER_DNS_MONITOR=true</code> no serviço de automações (padrão: desligado).</p>`;
+  } else if (dns.current == null) {
+    body = `<p class="muted" data-testid="dns-empty">Aguardando a primeira consulta de DNS (a cada ${escapeHtml(String(dns.intervalHours))} h).</p>`;
+  } else {
+    const rows = DNS_TYPE_ORDER.map((type) => {
+      const values = dns.current!.records[type] ?? [];
+      const cell =
+        values.length > 0
+          ? values.map((v) => `<code>${escapeHtml(v)}</code>`).join("<br />")
+          : `<span class="muted">—</span>`;
+      return dataRow(type, cell);
+    }).join("");
+    const history =
+      dns.history.length > 0
+        ? dns.history
+            .map(
+              (entry) => `<div class="change-entry" data-testid="dns-change">
+        <p><time>${escapeHtml(formatDateTime(entry.observedAt))}</time></p>
+        <ul>${entry.changes
+          .map((change) => {
+            const parts: string[] = [];
+            if (change.adicionados.length > 0) parts.push(`adicionados: ${change.adicionados.join(", ")}`);
+            if (change.removidos.length > 0) parts.push(`removidos: ${change.removidos.join(", ")}`);
+            return `<li><strong>${escapeHtml(change.tipo)}:</strong> ${escapeHtml(parts.join("; "))}</li>`;
+          })
+          .join("")}</ul>
+      </div>`,
+            )
+            .join("")
+        : `<p class="muted" data-testid="dns-no-changes">Nenhuma mudança de DNS registrada desde a primeira leitura.</p>`;
+    body = `<p class="muted">Última leitura: <time>${escapeHtml(formatDateTime(dns.current.observedAt))}</time> (a cada ${escapeHtml(String(dns.intervalHours))} h)</p>
+    <dl class="detail" data-testid="dns-records">${rows}</dl>
+    <h3>Mudanças</h3>
+    ${history}`;
+  }
+  return `<section class="card" data-testid="dns-card">
+    <h2>DNS</h2>
     ${body}
   </section>`;
 }
@@ -377,6 +428,8 @@ export function renderDomainPage(props: DomainPageProps): string {
   </section>
 
   ${renderChangesCard(props.changes ?? [])}
+
+  ${renderDnsCard(props.dns)}
 
   <section class="card">
     <h2>Linha do tempo</h2>
