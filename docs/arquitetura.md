@@ -48,6 +48,7 @@ Migrações em `packages/domain-core/src/db/migrations.ts`, controladas por `PRA
 | 6 | `notification_dispatch_reservation_and_backoff` | `locked_at` e `next_attempt_at` para reserva e espera entre tentativas |
 | 7 | `api_tokens` | Tokens de API (hash, prefixo, escopo, expiração, uso, revogação) |
 | 8 | `domain_snapshots` | Instantâneos normalizados de WHOIS/RDAP por domínio e fonte, para o diff de alterações (máximo de 50 por domínio) |
+| 9 | `weekly_digest` | `weekly_digests` (semana ISO já enviada, reserva, tentativas e espera) e `digest_requests` (pedidos de envio manual feitos pela API) |
 
 As migrações rodam na abertura do banco e nunca são reescritas; mudanças novas entram como uma nova versão.
 

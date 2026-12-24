@@ -110,6 +110,7 @@ O servidor e o worker usam o mesmo caminho padrão para o banco local. No Docker
 | `DOMAINHUNTER_POLL_MS` | Intervalo de consulta da fila pelo worker; padrão 5000 ms |
 | `DOMAINHUNTER_NOTIFICATION_EMAIL_TO` | Destinatário dos alertas por e-mail |
 | `DOMAINHUNTER_SMTP_*` | Configuração SMTP para envio por e-mail; sem host, os alertas ficam apenas no painel |
+| `DOMAINHUNTER_WEEKLY_DIGEST_DAY`, `DOMAINHUNTER_WEEKLY_DIGEST_HOUR` | Lidas pelo worker: resumo semanal por e-mail. `DAY` de 0 (domingo) a 6 (sábado); ausente ou vazio desliga. `HOUR` de 0 a 23 no fuso America/Sao_Paulo, padrão 8. Valores inválidos desligam e registram aviso. Usa o mesmo SMTP e destinatário dos alertas; sem eles, não envia |
 | `NTFY_URL`, `NTFY_TOPIC` | Canal ntfy (obrigatórias); autenticação opcional por `NTFY_TOKEN` (Bearer) ou `NTFY_USER` e `NTFY_PASSWORD` (Basic) |
 | `DISCORD_WEBHOOK_URL` | Canal Discord: URL do webhook do canal |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | Canal Telegram (ambas obrigatórias), via `sendMessage` da Bot API |
@@ -198,6 +199,7 @@ O worker (`automations`) acessa apenas o banco e não usa a API, portanto não p
 | `GET /notifications` | Lista notificações do painel |
 | `GET /calendar.ics` | Exporta um calendário iCalendar (`text/calendar`) com um evento de dia inteiro por expiração (com alarmes nas antecedências configuradas) e por janela de liberação (candidaturas e resultado). Domínios pausados entram; removidos não. Use `?domain=<id>` para um domínio só. O painel serve o mesmo conteúdo em `/calendar.ics` (exige login) e oferece o link "Exportar calendário (.ics)" na lista e na página do domínio |
 | `GET /settings` | Consulta as configurações de notificação (e-mail, `expirationNoticeDays` como inteiro com a maior antecedência, para compatibilidade, e `expirationNoticeDaysList` com a lista completa, padrão `[90, 30, 7, 2]`) |
+| `POST /digest/send` | Pede o envio imediato do resumo semanal para teste (escopo de escrita): 202 com `{ status: "queued", requestId }`, ou 409 se SMTP e `DOMAINHUNTER_NOTIFICATION_EMAIL_TO` não estão configurados. O worker entrega no próximo ciclo; pedidos pendentes são reaproveitados. O painel oferece o botão "Enviar resumo agora" em `/settings` |
 | `PUT /settings` | Atualiza e-mail e antecedências dos avisos de expiração: lista de 1 a 10 inteiros positivos, sem repetição, ordenada de forma decrescente; aceita `expirationNoticeDaysList` (lista) ou `expirationNoticeDays` (lista ou inteiro único, tratado como lista de um item); se ambos forem enviados, a lista vence |
 
 | `GET /notification-preferences` | Preferências globais de alerta: `{ "channels": [...], "preferences": [{ "eventType", "channel", "enabled", "inherited" }] }`, uma entrada por evento e canal ativo. `inherited: true` indica que o valor vem do padrão (nenhuma regra salva) |

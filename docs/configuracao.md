@@ -41,6 +41,17 @@ O arquivo [`.env.example`](../.env.example) lista as variáveis com comentários
 | Telegram | **`TELEGRAM_BOT_TOKEN`**, **`TELEGRAM_CHAT_ID`**, `TELEGRAM_API_URL` |
 | Apprise | **`APPRISE_API_URL`** e (**`APPRISE_URLS`** ou **`APPRISE_KEY`**), `APPRISE_TAG` |
 
+### Resumo semanal
+
+O worker envia uma vez por semana um e-mail com expirações dos próximos 30 dias, janelas e liberações, mudanças de estado da semana, contagem por estado e notificações com falha. Usa o SMTP e o destinatário do canal de e-mail.
+
+| Variável | Função |
+| --- | --- |
+| `DOMAINHUNTER_WEEKLY_DIGEST_DAY` | Dia da semana, de 0 (domingo) a 6 (sábado). Ausente ou vazio desliga o envio automático |
+| `DOMAINHUNTER_WEEKLY_DIGEST_HOUR` | Hora de 0 a 23 no fuso America/Sao_Paulo; padrão 8 |
+
+Valores inválidos desligam o resumo e registram um aviso no log do worker. No Compose, as duas variáveis chegam ao `automations`.
+
 Um canal só é ativado quando todas as suas variáveis obrigatórias estão presentes. No Compose, elas são declaradas uma vez em `x-notification-env` e chegam ao `server` (que decide quais canais a matriz de preferências oferece) e ao `automations` (que entrega).
 
 ## Execução local

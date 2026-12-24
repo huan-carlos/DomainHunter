@@ -53,6 +53,8 @@ A página inicial do painel (`/`) e `GET /stats` mostram totais, distribuição 
 - **Preferências por evento e canal**, com padrão global e sobrescritas por domínio, aplicação em lote (até 500 domínios) e trava: o painel nunca é silenciado para eventos `CRITICAL` e `HIGH`. A regra de herança está no [README](../README.md#regra-de-herança-dos-alertas).
 - **Entrega confiável:** deduplicação por domínio, evento e data; reserva atômica antes do envio (sem duplicidade entre ciclos do worker, recuperação após 5 min); novas tentativas com espera crescente (30 s, 2 min, 10 min) respeitando `Retry-After`; falha de um canal não afeta os outros. Segredos nunca entram nas mensagens de erro.
 
+- **Resumo semanal por e-mail:** o worker envia, no dia e hora configurados (`DOMAINHUNTER_WEEKLY_DIGEST_DAY` e `_HOUR`, fuso America/Sao_Paulo), as próximas expirações (30 dias), janelas e liberações, mudanças de estado da semana, contagem por estado e notificações com falha. A semana ISO (`YYYY-Www`) é reservada no banco antes do envio, então ciclos e processos sobrepostos nunca duplicam; se o envio falha, a reserva é liberada e uma nova tentativa ocorre após espera crescente (até 5 tentativas). O botão "Enviar resumo agora" em `/settings` (`POST /digest/send`) dispara um envio de teste, que não consome a semana.
+
 ## 7. Calendário (iCal)
 
 `GET /calendar.ics` (e `/calendar.ics` no painel) exporta eventos de dia inteiro para expirações (com alarmes nas antecedências configuradas) e janelas de liberação, no fuso America/Sao_Paulo. Use `?domain=<id>` para um domínio.
@@ -66,6 +68,6 @@ A página inicial do painel (`/`) e `GET /stats` mostram totais, distribuição 
 
 ## 9. Operação
 
-- Migrações versionadas do banco (`PRAGMA user_version`, v1 a v7); veja a [arquitetura](./arquitetura.md#banco-de-dados).
+- Migrações versionadas do banco (`PRAGMA user_version`, v1 a v9); veja a [arquitetura](./arquitetura.md#banco-de-dados).
 - Docker Compose com `server`, `web` e `automations`, volume persistente para o SQLite e painel publicado apenas em `127.0.0.1`.
 - CI executa `bash scripts/verify.sh` (lockfile, tipos e testes) em pushes e pull requests.

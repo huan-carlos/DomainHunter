@@ -64,6 +64,7 @@ Legenda de escopo: **R** leitura, **W** escrita, **A** administração.
 | --- | --- | --- |
 | `GET /settings` | R | E-mail e antecedências dos avisos |
 | `PUT /settings` | W | Atualiza `expirationNoticeDaysList` (1 a 10 inteiros positivos, sem repetição) |
+| `POST /digest/send` | W | Pede o envio imediato do resumo semanal: 202 (`status: "queued"`, `requestId`) ou 409 `email_not_configured`. O worker envia no próximo ciclo |
 
 ### Tokens
 

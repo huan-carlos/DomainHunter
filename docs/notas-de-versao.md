@@ -6,6 +6,8 @@ O projeto ainda não usa versões numeradas. As entradas seguem os pull requests
 
 - Diff de WHOIS e RDAP: seção "Alterações observadas" na página do domínio e rota `GET /domains/:id/changes`, com instantâneos normalizados por consulta (migração v8, retenção de 50 por domínio).
 
+- Resumo semanal por e-mail enviado pelo worker (`DOMAINHUNTER_WEEKLY_DIGEST_DAY` e `_HOUR`), idempotente por semana ISO, com `POST /digest/send` e botão em `/settings` (migração v9).
+
 ## Autenticação por token na API (PR #2)
 
 **Mudança incompatível.** A API passou a exigir `Authorization: Bearer` em todas as rotas, exceto `GET /health`. Servidor e painel recusam iniciar sem `DOMAINHUNTER_API_TOKEN`, e o Docker Compose exige a variável.
@@ -53,4 +55,4 @@ Correções feitas na revisão:
 
 ## Próximas fases (não implementadas)
 
-Resumo semanal por e-mail, feeds RSS e métricas Prometheus, verificações de DNS e SSL, preço máximo, uptime e subdomínios, multiusuário e SSO, internacionalização e outros TLDs.
+Feeds RSS e métricas Prometheus, verificações de DNS e SSL, preço máximo, uptime e subdomínios, multiusuário e SSO, internacionalização e outros TLDs.

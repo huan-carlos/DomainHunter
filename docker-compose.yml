@@ -83,6 +83,9 @@ services:
       DOMAINHUNTER_POLL_MS: ${DOMAINHUNTER_POLL_MS:-5000}
       DOMAINHUNTER_WORKER_ID: ${DOMAINHUNTER_WORKER_ID:-automations-1}
       INITIAL_CHECK_MIN_INTERVAL_MS: ${INITIAL_CHECK_MIN_INTERVAL_MS:-500}
+      # Resumo semanal por e-mail; sem o dia, fica desligado.
+      DOMAINHUNTER_WEEKLY_DIGEST_DAY: ${DOMAINHUNTER_WEEKLY_DIGEST_DAY:-}
+      DOMAINHUNTER_WEEKLY_DIGEST_HOUR: ${DOMAINHUNTER_WEEKLY_DIGEST_HOUR:-}
       <<: *notification-env
     volumes:
       - domainhunter-data:/data
