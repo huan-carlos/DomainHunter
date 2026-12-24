@@ -154,6 +154,21 @@ export const MIGRATIONS: readonly Migration[] = [
 )`);
     },
   },
+  {
+    version: 10,
+    name: "dns_snapshots",
+    up: (db) => {
+      db.exec(`CREATE TABLE IF NOT EXISTS dns_snapshots (
+  id TEXT PRIMARY KEY,
+  domain_watch_id TEXT NOT NULL REFERENCES domain_watches(id) ON DELETE CASCADE,
+  records_json TEXT NOT NULL,
+  observed_at TEXT NOT NULL,
+  created_at TEXT NOT NULL
+)`);
+      db.exec(`CREATE INDEX IF NOT EXISTS idx_dns_snapshots_watch
+        ON dns_snapshots(domain_watch_id, observed_at)`);
+    },
+  },
 ];
 
 function currentVersion(db: DatabaseSync): number {

@@ -71,6 +71,7 @@ export const SOURCE_LABELS: Record<string, string> = {
   whois: "WHOIS",
   rdap: "RDAP",
   isavail: "ISAVAIL",
+  dns: "DNS",
   release_collector: "Coletor de liberação",
   system: "Sistema",
   user: "Usuário",

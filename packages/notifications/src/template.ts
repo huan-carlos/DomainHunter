@@ -21,6 +21,7 @@ const EVENT_LABELS: Record<string, string> = {
   DOMAIN_EXPIRATION_CHANGED: "data de expiração alterada",
   DOMAIN_APPROACHING_EXPIRATION: "expiração se aproximando",
   DOMAIN_POST_EXPIRATION: "período pós-expiração",
+  DNS_CHANGED: "registros DNS alterados",
 };
 
 function eventLabel(eventType: string): string {

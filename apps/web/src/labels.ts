@@ -128,6 +128,7 @@ export const EVENT_TYPE_LABELS: Record<string, string> = {
   RELEASE_CANDIDATURE_OPEN: "Candidatura aberta",
   RELEASE_COMPETITIVE: "Liberação competitiva",
   RELEASE_CLOSED: "Liberação encerrada",
+  DNS_CHANGED: "DNS alterado",
 };
 
 export function eventTypeLabel(eventType: string): string {

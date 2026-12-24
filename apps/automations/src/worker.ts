@@ -1,9 +1,13 @@
 import {
   collectWeeklyDigestData,
   createDatabase,
+  createDnsCheckService,
   createInitialCheckService,
+  dnsMonitorFromEnv,
   digestScheduleFromEnv,
   migrate,
+  scheduleDnsJobs,
+  SqliteDnsSnapshotRepository,
   SqliteDomainEventRepository,
   SqliteDomainSnapshotRepository,
   SqliteDomainWatchRepository,
@@ -15,12 +19,16 @@ import {
 } from "@domainhunter/domain-core";
 import type {
   Database,
+  DnsMonitorConfig,
   InitialCheckProviders,
   ScheduledJob,
   ScheduledJobKind,
   ScheduledJobRepository,
 } from "@domainhunter/domain-core";
 import {
+  createDnsClientV1,
+  dnsServersFromEnv,
+  type DnsProvider,
   createIsavailClientV1,
   createRdapClientV1,
   createWhoisClientV1,
@@ -73,6 +81,40 @@ export interface WorkerDeps {
   dispatchEmailLimit?: number;
   /** Resumo semanal por e-mail; construído a partir do ambiente e do banco quando ausente. */
   digest?: WeeklyDigestService;
+  /** Monitoramento de DNS (opt-in); lido do ambiente quando ausente. */
+  dnsMonitor?: DnsMonitorConfig;
+  /** Provider DNS; cliente real (com `DOMAINHUNTER_DNS_SERVERS`) quando ausente. */
+  dnsProvider?: DnsProvider;
+}
+
+/** Intervalo mínimo entre varreduras de agendamento de DNS. */
+const DNS_SCHEDULE_EVERY_MS = 60_000;
+
+/**
+ * Handler do job DNS: consulta, compara com o último instantâneo e, se mudou,
+ * grava o evento DNS_CHANGED e o entrega às notificações. As consultas são
+ * espaçadas pelo mesmo limitador das verificações iniciais. Falha propaga e o
+ * job é repetido pela fila; nada é gravado nesse caso.
+ */
+export function dnsCheckHandler(
+  db: Database,
+  provider: DnsProvider,
+  notifications?: NotificationService,
+  limiter?: InitialCheckLimiter,
+): JobHandler {
+  const service = createDnsCheckService({
+    watches: new SqliteDomainWatchRepository(db),
+    snapshots: new SqliteDnsSnapshotRepository(db),
+    events: new SqliteDomainEventRepository(db),
+    query: (domain) => provider.query(domain),
+  });
+  return async (job) => {
+    if (limiter) await limiter.wait();
+    const outcome = await service.run(job.domainWatchId);
+    if (outcome.status === "changed" && notifications) {
+      notifications.processEvent(outcome.watch, outcome.event);
+    }
+  };
 }
 
 /**
@@ -199,18 +241,28 @@ export function createWorker(options: WorkerOptions, deps: WorkerDeps = {}): Wor
   const notifications = deps.notifications ?? defaultNotificationService(db, clock);
   const dispatchEmailLimit = deps.dispatchEmailLimit ?? 50;
   const digest = deps.digest ?? defaultDigestService(db, clock);
+  const limiter = createInitialCheckLimiter({
+    minIntervalMs: options.initialCheckMinIntervalMs ?? minIntervalFromEnv(process.env),
+  });
+  const dnsMonitor =
+    deps.dnsMonitor ?? dnsMonitorFromEnv(process.env, (message) => console.warn(message));
+  const dnsProvider =
+    deps.dnsProvider ??
+    createDnsClientV1(
+      (() => {
+        const servers = dnsServersFromEnv(process.env, (message) => console.warn(message));
+        return servers != null ? { servers } : {};
+      })(),
+    );
+  const dnsHandler = dnsCheckHandler(db, dnsProvider, notifications, limiter);
   const handlers: Partial<Record<ScheduledJobKind, JobHandler>> = {
-    INITIAL: initialCheckHandler(
-      db,
-      notifications,
-      undefined,
-      createInitialCheckLimiter({
-        minIntervalMs: options.initialCheckMinIntervalMs ?? minIntervalFromEnv(process.env),
-      }),
-    ),
+    INITIAL: initialCheckHandler(db, notifications, undefined, limiter),
     RELEASE_SCAN: releaseScanHandler(db, notifications),
+    // Desligado: jobs DNS que sobraram na fila são encerrados sem consultar.
+    DNS: dnsMonitor.enabled ? dnsHandler : async () => {},
     ...deps.handlers,
   };
+  let lastDnsSchedule = 0;
 
   let timer: ReturnType<typeof setInterval> | null = null;
   let running = false;
@@ -262,6 +314,14 @@ export function createWorker(options: WorkerOptions, deps: WorkerDeps = {}): Wor
     // Drain the due jobs (bounded): a batch import queues many INITIAL jobs
     // and one job per poll interval would take minutes. The INITIAL handler
     // spaces its own provider queries.
+    if (dnsMonitor.enabled && Date.parse(now) - lastDnsSchedule >= DNS_SCHEDULE_EVERY_MS) {
+      lastDnsSchedule = Date.parse(now);
+      try {
+        scheduleDnsJobs(db, { now, intervalHours: dnsMonitor.intervalHours });
+      } catch (error) {
+        console.warn(`agendamento de DNS: ${error instanceof Error ? error.message : "falha inesperada"}`);
+      }
+    }
     const maxJobs = options.maxJobsPerTick ?? 50;
     for (let handled = 0; handled < maxJobs && running; handled++) {
       const job = jobs.claimNext(now, options.workerId);

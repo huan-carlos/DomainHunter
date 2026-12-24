@@ -31,6 +31,7 @@ export const RSS_EVENT_TITLES: Record<string, string> = {
   RELEASE_CANDIDATURE_OPEN: "Candidatura aberta",
   RELEASE_COMPETITIVE: "Liberação competitiva",
   RELEASE_CLOSED: "Liberação encerrada",
+  DNS_CHANGED: "DNS alterado",
 };
 
 export interface FeedEvent {

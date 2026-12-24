@@ -130,6 +130,21 @@ describe("migrations", () => {
     }
   });
 
+  it("migration 10 creates dns_snapshots in legacy and new databases", () => {
+    const legacy = createInMemoryDatabase();
+    legacy.exec(readFileSync(join(here, "schema.sql"), "utf8"));
+    runMigrations(legacy);
+    const fresh = createInMemoryDatabase();
+    runMigrations(fresh);
+    for (const db of [legacy, fresh]) {
+      assert.deepEqual(columns(db, "dns_snapshots"), [
+        "id", "domain_watch_id", "records_json", "observed_at", "created_at",
+      ]);
+      const indexes = (db.prepare("PRAGMA index_list(dns_snapshots)").all() as { name: string }[]).map((i) => i.name);
+      assert.ok(indexes.includes("idx_dns_snapshots_watch"));
+    }
+  });
+
   it("is idempotent when run twice", () => {
     const db = createInMemoryDatabase();
     runMigrations(db);

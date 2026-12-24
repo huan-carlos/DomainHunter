@@ -43,6 +43,7 @@ export const PREFERENCE_EVENT_TYPES: readonly DomainEventType[] = [
   "RELEASE_CANDIDATURE_OPEN",
   "RELEASE_COMPETITIVE",
   "RELEASE_CLOSED",
+  "DNS_CHANGED",
 ];
 
 export function isPreferenceChannel(value: unknown): value is NotificationChannel {

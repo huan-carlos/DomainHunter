@@ -31,6 +31,10 @@ export * from "./stats/stats-repository.ts";
 export * from "./auth/api-token-repository.ts";
 export * from "./snapshots/snapshot.ts";
 export * from "./snapshots/snapshot-repository.ts";
+export * from "./dns/dns-records.ts";
+export * from "./dns/dns-snapshot-repository.ts";
+export * from "./dns/dns-service.ts";
+export * from "./dns/dns-scheduler.ts";
 
 export {
   createDatabase,
