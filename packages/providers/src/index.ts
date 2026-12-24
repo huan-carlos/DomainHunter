@@ -36,3 +36,8 @@ export * from "./dns/version.ts";
 export * from "./dns/errors.ts";
 export * from "./dns/client.ts";
 export * from "./dns/mock.ts";
+export * from "./ssl-provider.ts";
+export * from "./ssl/version.ts";
+export * from "./ssl/errors.ts";
+export * from "./ssl/client.ts";
+export * from "./ssl/mock.ts";
