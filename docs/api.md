@@ -37,6 +37,7 @@ Legenda de escopo: **R** leitura, **W** escrita, **A** administração.
 | `PATCH /domains/:id` | W | `monitoringState`, `tags`, `notes` |
 | `DELETE /domains/:id` | W | Remove o acompanhamento |
 | `GET /domains/:id/timeline` | R | Eventos do domínio |
+| `GET /domains/:id/changes` | R | Alterações observadas entre consultas WHOIS/RDAP; `limit` de 1 a 100 (padrão 20) |
 | `POST /domains/:id/check` | W | Enfileira consulta manual |
 | `GET /tags` | R | Tags em uso com contagem |
 | `GET /stats` | R | Dados do dashboard |
@@ -79,6 +80,7 @@ Legenda de escopo: **R** leitura, **W** escrita, **A** administração.
 - **Preferência em lote:** `{ "domainIds": [1, 2], "eventType": "...", "channel": "...", "enabled": false }`.
 - **Tipos de evento:** `DOMAIN_CREATED_MONITOR`, `DOMAIN_STATUS_CHANGED`, `DOMAIN_RENEWED`, `DOMAIN_EXPIRATION_CHANGED`, `DOMAIN_APPROACHING_EXPIRATION`, `DOMAIN_POST_EXPIRATION`, `DOMAIN_RELEASE_DETECTED`, `DOMAIN_ENTERED_RELEASE`, `CANDIDATURE_WINDOW_OPEN`, `CANDIDATURE_WINDOW_CLOSED`, `COMPETITIVE_PROCESS_DETECTED`, `RELEASE_RESULT_PUBLISHED`, `DOMAIN_AVAILABLE`, `DOMAIN_UNAVAILABLE`, `CHECK_FAILED` e os de liberação `EXPIRATION_APPROACHING`, `RELEASE_DETECTED`, `RELEASE_CANDIDATURE_OPEN`, `RELEASE_COMPETITIVE`, `RELEASE_CLOSED`.
 - **Canais:** `dashboard`, `email`, `ntfy`, `discord`, `telegram`, `apprise` (só os ativos na instância aparecem nas respostas).
+- **Alterações observadas** (`GET /domains/:id/changes`): `{ "domainId": "...", "changes": [{ "observedAt": "2026-08-11T12:00:00.000Z", "source": "whois", "changes": [{ "campo": "owner", "antes": "A", "depois": "B" }] }] }`, mais novas primeiro. `campo` é `exists`, `owner`, `ownerId`, `expiresAt`, `createdAt`, `changedAt`, `status` ou `nameServers`. Em `status` e `nameServers`, `antes` e `depois` são listas e vêm também `adicionados` e `removidos`. Cada fonte (`whois`, `rdap`) é comparada com a consulta anterior dela mesma; o primeiro instantâneo não gera entrada. `limit` fora de 1 a 100 responde `400 invalid_limit`.
 - **CSV:** colunas e regras em [Formato do CSV](../README.md#formato-do-csv-de-importação-e-exportação).
 - **Herança de alertas:** [regra de herança](../README.md#regra-de-herança-dos-alertas).
 

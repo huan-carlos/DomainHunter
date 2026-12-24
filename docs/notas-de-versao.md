@@ -2,6 +2,10 @@
 
 O projeto ainda não usa versões numeradas. As entradas seguem os pull requests mesclados na `main`, da mais recente para a mais antiga.
 
+## Fase 2
+
+- Diff de WHOIS e RDAP: seção "Alterações observadas" na página do domínio e rota `GET /domains/:id/changes`, com instantâneos normalizados por consulta (migração v8, retenção de 50 por domínio).
+
 ## Autenticação por token na API (PR #2)
 
 **Mudança incompatível.** A API passou a exigir `Authorization: Bearer` em todas as rotas, exceto `GET /health`. Servidor e painel recusam iniciar sem `DOMAINHUNTER_API_TOKEN`, e o Docker Compose exige a variável.
@@ -49,4 +53,4 @@ Correções feitas na revisão:
 
 ## Próximas fases (não implementadas)
 
-Diferença de WHOIS/RDAP entre consultas, resumo semanal por e-mail, feeds RSS e métricas Prometheus, verificações de DNS e SSL, preço máximo, uptime e subdomínios, multiusuário e SSO, internacionalização e outros TLDs.
+Resumo semanal por e-mail, feeds RSS e métricas Prometheus, verificações de DNS e SSL, preço máximo, uptime e subdomínios, multiusuário e SSO, internacionalização e outros TLDs.

@@ -38,6 +38,10 @@ O worker varre as listas oficiais de liberação, candidaturas e competição, e
 - Lista com busca (domínio ou notas), filtros por estado, prioridade, monitoramento e tag, e ordenação por domínio, expiração, próxima consulta ou criação. Filtros ficam na URL.
 - Pausar e reativar o acompanhamento, consulta manual e remoção.
 
+### Alterações observadas
+
+A página do domínio tem a seção "Alterações observadas", com o que mudou entre consultas bem-sucedidas de WHOIS e RDAP: titular, expiração, criação, última alteração no registro, status (EPP) e servidores DNS, no formato antes → depois. Cada consulta que traz dados diferentes da anterior da mesma fonte guarda um instantâneo (até 50 por domínio); consultas iguais não geram registro e erros de consulta nunca alteram o histórico. Domínios já cadastrados começam o histórico na próxima consulta. Também disponível em `GET /domains/:id/changes`.
+
 ## 5. Dashboard de estatísticas
 
 A página inicial do painel (`/`) e `GET /stats` mostram totais, distribuição por estado, fase, prioridade e tag, próximas expirações e liberações, expirações por mês (12 meses) e atividade dos últimos 30 dias. Os gráficos são SVG gerado no servidor, sem JavaScript de terceiros.

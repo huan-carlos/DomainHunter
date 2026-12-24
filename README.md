@@ -191,6 +191,7 @@ O worker (`automations`) acessa apenas o banco e não usa a API, portanto não p
 | `GET /stats` | Números do dashboard em JSON: `generatedAt` (ISO 8601), `totals` (`domains`, `active`, `paused`, `available`), `byStatus`, `byPhase` (A a E) e `byPriority` (todas as chaves, com zero quando vazio), `byTag` (10 mais usadas), `upcomingExpirations` e `upcomingReleases` (10 mais próximas, com `daysLeft` e `daysUntilStart`), `expirationTimeline` (12 meses a partir do atual, `{ month: "2026-08", count }`) e `recentActivity` (30 dias, `{ date, total, critical, high }`). Considera só domínios não removidos e usa consultas agregadas (`GROUP BY`) |
 | `GET /domains/:id` | Consulta um domínio |
 | `GET /domains/:id/timeline` | Lista seus eventos |
+| `GET /domains/:id/changes` | Alterações observadas entre consultas WHOIS/RDAP (titular, expiração, nameservers, status): `{ "changes": [{ observedAt, source, changes: [{ campo, antes, depois }] }] }`, mais novas primeiro; `limit` de 1 a 100 (padrão 20). Veja [docs/api.md](docs/api.md) |
 | `POST /domains/:id/check` | Enfileira uma consulta manual |
 | `PATCH /domains/:id` | Aceita `monitoringState` (`ACTIVE` ou `PAUSED`), `tags` (lista que substitui o conjunto) e `notes` (texto ou `null`), juntos ou separados. Tags: até 10 por domínio, 1 a 32 caracteres (letras, números, hífen e underscore), normalizadas em minúsculas. Notas: até 2000 caracteres. Entrada inválida responde 400 |
 | `DELETE /domains/:id` | Remove o acompanhamento |

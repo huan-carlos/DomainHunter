@@ -30,6 +30,7 @@ Tecnologias: Node 24, TypeScript (execução com `--experimental-strip-types`), 
 1. O cadastro grava o domínio e enfileira um job `INITIAL` em `scheduled_jobs`.
 2. O worker reserva o job, consulta as fontes (respeitando o intervalo mínimo) e passa o resultado à máquina de estados.
 3. A máquina de estados devolve o novo estado e os eventos; o motor de eventos grava a trilha em `domain_events`.
+3a. Para cada fonte cadastral (WHOIS, RDAP) que respondeu com sucesso, o instantâneo normalizado é gravado em `domain_snapshots` só se diferir do último da mesma fonte; falha de consulta não grava nada.
 4. A política de frequência calcula `next_check_at` pela fase (A a E).
 5. Para cada evento notificável, as preferências decidem os canais; o serviço de notificações cria registros deduplicados, reserva o envio e entrega com novas tentativas.
 
@@ -46,6 +47,7 @@ Migrações em `packages/domain-core/src/db/migrations.ts`, controladas por `PRA
 | 5 | `domain_watch_priority_manual` | Prioridade fixada manualmente |
 | 6 | `notification_dispatch_reservation_and_backoff` | `locked_at` e `next_attempt_at` para reserva e espera entre tentativas |
 | 7 | `api_tokens` | Tokens de API (hash, prefixo, escopo, expiração, uso, revogação) |
+| 8 | `domain_snapshots` | Instantâneos normalizados de WHOIS/RDAP por domínio e fonte, para o diff de alterações (máximo de 50 por domínio) |
 
 As migrações rodam na abertura do banco e nunca são reescritas; mudanças novas entram como uma nova versão.
 
