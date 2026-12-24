@@ -3,6 +3,7 @@ import {
   createInitialCheckService,
   migrate,
   SqliteDomainEventRepository,
+  SqliteDomainSnapshotRepository,
   SqliteDomainWatchRepository,
   SqliteNotificationPreferenceRepository,
   SqliteNotificationRepository,
@@ -125,7 +126,12 @@ export function initialCheckHandler(
     const watches = new SqliteDomainWatchRepository(db);
     const events = new SqliteDomainEventRepository(db);
     const settings = new SqliteNotificationSettingsRepository(db);
-    const check = createInitialCheckService({ watches, events, settings });
+    const check = createInitialCheckService({
+      watches,
+      events,
+      settings,
+      snapshots: new SqliteDomainSnapshotRepository(db),
+    });
     // Batch/import enqueue many INITIAL jobs: space the provider queries and
     // back off on RATE_LIMIT (the failed job is retried later by the queue).
     if (limiter) await limiter.wait();

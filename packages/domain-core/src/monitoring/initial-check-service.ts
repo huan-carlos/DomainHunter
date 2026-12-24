@@ -17,6 +17,8 @@ import type { DomainEvent } from "../entities/domain-event.ts";
 import type { DomainWatch, DomainWatchStatus } from "../entities/domain-watch.ts";
 import type { DomainEventRepository } from "../repositories/domain-event-repository.ts";
 import type { NotificationSettingsRepository } from "../repositories/notification-settings-repository.ts";
+import type { DomainSnapshotRepository } from "../snapshots/snapshot-repository.ts";
+import { snapshotFromObservation } from "../snapshots/snapshot.ts";
 import type { DomainWatchRepository } from "../repositories/domain-watch-repository.ts";
 import type { MonitoringPhase } from "../entities/domain-watch.ts";
 import { priorityForState, transitionDomainState } from "../state-machine/state-machine.ts";
@@ -46,6 +48,8 @@ export interface InitialCheckProviders {
 export interface InitialCheckServiceDeps {
   watches: DomainWatchRepository;
   events: DomainEventRepository;
+  /** Instantâneos WHOIS/RDAP para o diff de alterações (opcional). */
+  snapshots?: DomainSnapshotRepository;
   /** Clock for timestamps (defaults to now, ISO-8601 UTC). */
   clock?: () => string;
   /** Phase→frequency overrides (RNF-021); defaults from the plan §7. */
@@ -157,6 +161,23 @@ export function createInitialCheckService(deps: InitialCheckServiceDeps) {
     if (input.providers.isavail) await collect("isavail", () => input.providers.isavail!(watch.domain));
 
     const now = clock();
+    // Instantâneo só de consultas bem-sucedidas; um erro nunca grava nada. A
+    // falha em guardar o histórico não pode derrubar a consulta.
+    if (deps.snapshots) {
+      for (const observation of observations) {
+        if (observation.source !== "whois" && observation.source !== "rdap") continue;
+        try {
+          deps.snapshots.record(
+            watch.id,
+            observation.source,
+            snapshotFromObservation(observation),
+            now,
+          );
+        } catch (error) {
+          console.error("falha ao guardar instantâneo", error instanceof Error ? error.name : "erro");
+        }
+      }
+    }
     const checkFailed = observations.length === 0;
     const result = transitionDomainState({
       current: snapshotFromWatch(watch),

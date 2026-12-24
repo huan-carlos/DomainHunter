@@ -6,6 +6,7 @@ import {
   migrate,
   SqliteApiTokenRepository,
   SqliteDomainEventRepository,
+  SqliteDomainSnapshotRepository,
   SqliteDomainWatchRepository,
   SqliteNotificationPreferenceRepository,
   SqliteNotificationRepository,
@@ -71,6 +72,7 @@ export function createDefaultApp(options?: {
   const app = createDomainApp({
     watches: new SqliteDomainWatchRepository(db),
     events: new SqliteDomainEventRepository(db),
+    snapshots: new SqliteDomainSnapshotRepository(db),
     jobs: new SqliteScheduledJobRepository(db),
     notifications: new SqliteNotificationRepository(db),
     settings: new SqliteNotificationSettingsRepository(db),
