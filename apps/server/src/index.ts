@@ -1,6 +1,10 @@
 import { createServer, type Server } from "node:http";
 import {
   activeChannelsFromEnv,
+  digestEmailConfigured,
+  dnsMonitorFromEnv,
+  sslMonitorFromEnv,
+  SqliteSslSnapshotRepository,
   attachAccessLog,
   createDatabase,
   createEnvLogger,
@@ -10,7 +14,11 @@ import {
   defaultDatabasePath,
   migrate,
   SqliteApiTokenRepository,
+  SqliteDnsSnapshotRepository,
   SqliteDomainEventRepository,
+  SqliteEventFeedRepository,
+  SqliteMetricsRepository,
+  SqliteDomainSnapshotRepository,
   SqliteDomainWatchRepository,
   SqliteNotificationPreferenceRepository,
   SqliteNotificationRepository,
@@ -19,6 +27,7 @@ import {
   SqliteScheduledJobRepository,
   SqliteStatsRepository,
   SqliteTagRepository,
+  SqliteWeeklyDigestRepository,
 } from "@domainhunter/domain-core";
 import {
   createIsavailClientV1,
@@ -82,6 +91,11 @@ export function createDefaultApp(options?: {
   const app = createDomainApp({
     watches: new SqliteDomainWatchRepository(db),
     events: new SqliteDomainEventRepository(db),
+    snapshots: new SqliteDomainSnapshotRepository(db),
+    dnsSnapshots: new SqliteDnsSnapshotRepository(db),
+    dnsMonitor: () => dnsMonitorFromEnv(process.env),
+    sslSnapshots: new SqliteSslSnapshotRepository(db),
+    sslMonitor: () => sslMonitorFromEnv(process.env),
     jobs: new SqliteScheduledJobRepository(db),
     notifications: new SqliteNotificationRepository(db),
     settings: new SqliteNotificationSettingsRepository(db),
@@ -90,6 +104,14 @@ export function createDefaultApp(options?: {
     stats: new SqliteStatsRepository(db),
     preferences: new SqliteNotificationPreferenceRepository(db),
     activeChannels: () => activeChannelsFromEnv(process.env),
+    eventFeed: new SqliteEventFeedRepository(db),
+    metrics: new SqliteMetricsRepository(db),
+    ...(process.env.DOMAINHUNTER_PUBLIC_URL != null && process.env.DOMAINHUNTER_PUBLIC_URL !== ""
+      ? { publicUrl: process.env.DOMAINHUNTER_PUBLIC_URL }
+      : {}),
+    version: process.env.DOMAINHUNTER_VERSION ?? "0.1.0",
+    digests: new SqliteWeeklyDigestRepository(db),
+    digestEmailConfigured: () => digestEmailConfigured(process.env),
     providers: {
       whois: createWhoisClientV1(),
       rdap: createRdapClientV1(),

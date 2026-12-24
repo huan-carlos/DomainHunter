@@ -1,35 +1,56 @@
 import {
+  collectWeeklyDigestData,
   createDatabase,
+  createDnsCheckService,
+  createSslCheckService,
   createInitialCheckService,
-  errorStack,
+  dnsMonitorFromEnv,
+  digestScheduleFromEnv,
   migrate,
+  scheduleDnsJobs,
+  scheduleMonitorJobs,
+  sslMonitorFromEnv,
+  SqliteSslSnapshotRepository,
+  SqliteDnsSnapshotRepository,
+  errorStack,
   noopLogger,
   type Logger,
   SqliteDomainEventRepository,
+  SqliteDomainSnapshotRepository,
   SqliteDomainWatchRepository,
   SqliteNotificationPreferenceRepository,
   SqliteNotificationRepository,
   SqliteNotificationSettingsRepository,
   SqliteScheduledJobRepository,
+  SqliteWeeklyDigestRepository,
 } from "@domainhunter/domain-core";
 import type {
   Database,
+  DnsMonitorConfig,
+  SslMonitorConfig,
   InitialCheckProviders,
   ScheduledJob,
   ScheduledJobKind,
   ScheduledJobRepository,
 } from "@domainhunter/domain-core";
 import {
+  createDnsClientV1,
+  createSslClientV1,
+  type SslProvider,
+  dnsServersFromEnv,
+  type DnsProvider,
   createIsavailClientV1,
   createRdapClientV1,
   createWhoisClientV1,
 } from "@domainhunter/providers";
 import {
   createNotificationService,
+  createWeeklyDigestService,
   smtpConfigFromEnv,
   SmtpEmailProvider,
   webhookProvidersFromEnv,
   type NotificationService,
+  type WeeklyDigestService,
 } from "@domainhunter/notifications";
 import { runReleaseScan } from "./release-scan.ts";
 import {
@@ -68,8 +89,111 @@ export interface WorkerDeps {
   notifications?: NotificationService;
   /** Email delivery batch size per tick (LEX-27). */
   dispatchEmailLimit?: number;
+  /** Resumo semanal por e-mail; construído a partir do ambiente e do banco quando ausente. */
+  digest?: WeeklyDigestService;
+  /** Monitoramento de DNS (opt-in); lido do ambiente quando ausente. */
+  dnsMonitor?: DnsMonitorConfig;
+  /** Provider DNS; cliente real (com `DOMAINHUNTER_DNS_SERVERS`) quando ausente. */
+  dnsProvider?: DnsProvider;
+  /** Monitoramento de SSL (opt-in); lido do ambiente quando ausente. */
+  sslMonitor?: SslMonitorConfig;
+  /** Provider SSL; cliente real (`node:tls`, porta 443) quando ausente. */
+  sslProvider?: SslProvider;
   /** Logger estruturado (padrão: silencioso). */
   logger?: Logger;
+}
+
+/** Intervalo mínimo entre varreduras de agendamento de DNS. */
+const DNS_SCHEDULE_EVERY_MS = 60_000;
+
+/**
+ * Handler do job SSL: lê o certificado, compara com o último instantâneo e
+ * entrega os eventos gerados (SSL_CHANGED, SSL_EXPIRING, SSL_INVALID) às
+ * notificações. Usa o mesmo limitador das demais consultas. Falha propaga e o
+ * job é repetido pela fila; nada é gravado nesse caso.
+ */
+export function sslCheckHandler(
+  db: Database,
+  provider: SslProvider,
+  notifications?: NotificationService,
+  limiter?: InitialCheckLimiter,
+): JobHandler {
+  const service = createSslCheckService({
+    watches: new SqliteDomainWatchRepository(db),
+    snapshots: new SqliteSslSnapshotRepository(db),
+    events: new SqliteDomainEventRepository(db),
+    query: async (domain) => {
+      const result = await provider.inspect(domain);
+      return {
+        sourceVersion: result.sourceVersion,
+        queriedAt: result.queriedAt,
+        certificate:
+          result.certificate == null
+            ? null
+            : {
+                fingerprint: result.certificate.fingerprint256,
+                issuer: result.certificate.issuer,
+                subject: result.certificate.subject,
+                sans: result.certificate.sans,
+                validFrom: result.certificate.validFrom,
+                validTo: result.certificate.validTo,
+                authorized: result.certificate.authorized,
+                authorizationError: result.certificate.authorizationError,
+              },
+      };
+    },
+  });
+  return async (job) => {
+    if (limiter) await limiter.wait();
+    const outcome = await service.run(job.domainWatchId);
+    if (outcome.status !== "skipped" && notifications) {
+      for (const event of outcome.events) notifications.processEvent(outcome.watch, event);
+    }
+  };
+}
+
+/**
+ * Handler do job DNS: consulta, compara com o último instantâneo e, se mudou,
+ * grava o evento DNS_CHANGED e o entrega às notificações. As consultas são
+ * espaçadas pelo mesmo limitador das verificações iniciais. Falha propaga e o
+ * job é repetido pela fila; nada é gravado nesse caso.
+ */
+export function dnsCheckHandler(
+  db: Database,
+  provider: DnsProvider,
+  notifications?: NotificationService,
+  limiter?: InitialCheckLimiter,
+): JobHandler {
+  const service = createDnsCheckService({
+    watches: new SqliteDomainWatchRepository(db),
+    snapshots: new SqliteDnsSnapshotRepository(db),
+    events: new SqliteDomainEventRepository(db),
+    query: (domain) => provider.query(domain),
+  });
+  return async (job) => {
+    if (limiter) await limiter.wait();
+    const outcome = await service.run(job.domainWatchId);
+    if (outcome.status === "changed" && notifications) {
+      notifications.processEvent(outcome.watch, outcome.event);
+    }
+  };
+}
+
+/**
+ * Resumo semanal: agenda (`DOMAINHUNTER_WEEKLY_DIGEST_DAY`/`_HOUR`) e o mesmo
+ * SMTP e destinatário dos alertas. Sem agenda válida só atende pedidos manuais.
+ */
+function defaultDigestService(db: Database, clock: () => string): WeeklyDigestService {
+  const config = smtpConfigFromEnv(process.env);
+  const emailTo = process.env.DOMAINHUNTER_NOTIFICATION_EMAIL_TO?.trim();
+  return createWeeklyDigestService({
+    repository: new SqliteWeeklyDigestRepository(db),
+    collect: (nowIso) => collectWeeklyDigestData(db, nowIso),
+    email: config != null ? new SmtpEmailProvider(config) : null,
+    emailTo: emailTo != null && emailTo.length > 0 ? emailTo : null,
+    schedule: digestScheduleFromEnv(process.env, (message) => console.warn(message)),
+    clock,
+  });
 }
 
 /**
@@ -131,7 +255,13 @@ export function initialCheckHandler(
     const watches = new SqliteDomainWatchRepository(db);
     const events = new SqliteDomainEventRepository(db);
     const settings = new SqliteNotificationSettingsRepository(db);
-    const check = createInitialCheckService({ watches, events, settings, logger });
+    const check = createInitialCheckService({
+      watches,
+      events,
+      settings,
+      snapshots: new SqliteDomainSnapshotRepository(db),
+      logger,
+    });
     // Batch/import enqueue many INITIAL jobs: space the provider queries and
     // back off on RATE_LIMIT (the failed job is retried later by the queue).
     if (limiter) await limiter.wait();
@@ -175,19 +305,35 @@ export function createWorker(options: WorkerOptions, deps: WorkerDeps = {}): Wor
   const clock = deps.clock ?? (() => new Date().toISOString());
   const notifications = deps.notifications ?? defaultNotificationService(db, clock);
   const dispatchEmailLimit = deps.dispatchEmailLimit ?? 50;
+  const digest = deps.digest ?? defaultDigestService(db, clock);
+  const limiter = createInitialCheckLimiter({
+    minIntervalMs: options.initialCheckMinIntervalMs ?? minIntervalFromEnv(process.env),
+  });
+  const dnsMonitor =
+    deps.dnsMonitor ?? dnsMonitorFromEnv(process.env, (message) => console.warn(message));
+  const dnsProvider =
+    deps.dnsProvider ??
+    createDnsClientV1(
+      (() => {
+        const servers = dnsServersFromEnv(process.env, (message) => console.warn(message));
+        return servers != null ? { servers } : {};
+      })(),
+    );
+  const dnsHandler = dnsCheckHandler(db, dnsProvider, notifications, limiter);
+  const sslMonitor =
+    deps.sslMonitor ?? sslMonitorFromEnv(process.env, (message) => console.warn(message));
+  const sslHandler = sslCheckHandler(db, deps.sslProvider ?? createSslClientV1(), notifications, limiter);
   const handlers: Partial<Record<ScheduledJobKind, JobHandler>> = {
-    INITIAL: initialCheckHandler(
-      db,
-      notifications,
-      undefined,
-      createInitialCheckLimiter({
-        minIntervalMs: options.initialCheckMinIntervalMs ?? minIntervalFromEnv(process.env),
-      }),
-      logger,
-    ),
+    INITIAL: initialCheckHandler(db, notifications, undefined, limiter, logger),
     RELEASE_SCAN: releaseScanHandler(db, notifications),
+    // Desligado: jobs DNS que sobraram na fila são encerrados sem consultar.
+    DNS: dnsMonitor.enabled ? dnsHandler : async () => {},
+    // Idem para SSL (opt-in, desligado por padrão).
+    SSL: sslMonitor.enabled ? sslHandler : async () => {},
     ...deps.handlers,
   };
+  let lastDnsSchedule = 0;
+  let lastSslSchedule = 0;
 
   let timer: ReturnType<typeof setInterval> | null = null;
   let running = false;
@@ -272,6 +418,22 @@ export function createWorker(options: WorkerOptions, deps: WorkerDeps = {}): Wor
     // Drain the due jobs (bounded): a batch import queues many INITIAL jobs
     // and one job per poll interval would take minutes. The INITIAL handler
     // spaces its own provider queries.
+    if (dnsMonitor.enabled && Date.parse(now) - lastDnsSchedule >= DNS_SCHEDULE_EVERY_MS) {
+      lastDnsSchedule = Date.parse(now);
+      try {
+        scheduleDnsJobs(db, { now, intervalHours: dnsMonitor.intervalHours });
+      } catch (error) {
+        console.warn(`agendamento de DNS: ${error instanceof Error ? error.message : "falha inesperada"}`);
+      }
+    }
+    if (sslMonitor.enabled && Date.parse(now) - lastSslSchedule >= DNS_SCHEDULE_EVERY_MS) {
+      lastSslSchedule = Date.parse(now);
+      try {
+        scheduleMonitorJobs(db, "SSL", { now, intervalHours: sslMonitor.intervalHours });
+      } catch (error) {
+        console.warn(`agendamento de SSL: ${error instanceof Error ? error.message : "falha inesperada"}`);
+      }
+    }
     const maxJobs = options.maxJobsPerTick ?? 50;
     for (let handled = 0; handled < maxJobs && running; handled++) {
       const job = jobs.claimNext(now, options.workerId);
@@ -285,6 +447,13 @@ export function createWorker(options: WorkerOptions, deps: WorkerDeps = {}): Wor
     // Webhook channels (ntfy, Discord, Telegram, Apprise) have their own
     // per-channel retry; a failing channel never affects the others.
     logDispatch("webhook", await notifications.dispatchPendingWebhooks(dispatchEmailLimit));
+    // Resumo semanal: também independente; um erro aqui nunca para o ciclo.
+    try {
+      await digest.runDue();
+      await digest.runManualRequests();
+    } catch (error) {
+      logger.warn("digest.failed", { error, stack: errorStack(error) });
+    }
   }
 
   return {

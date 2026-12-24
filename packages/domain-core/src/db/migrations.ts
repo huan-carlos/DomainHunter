@@ -117,6 +117,81 @@ export const MIGRATIONS: readonly Migration[] = [
 )`);
     },
   },
+  {
+    version: 8,
+    name: "domain_snapshots",
+    up: (db) => {
+      db.exec(`CREATE TABLE IF NOT EXISTS domain_snapshots (
+  id TEXT PRIMARY KEY,
+  domain_watch_id TEXT NOT NULL REFERENCES domain_watches(id) ON DELETE CASCADE,
+  source TEXT NOT NULL CHECK (source IN ('whois', 'rdap')),
+  snapshot_json TEXT NOT NULL,
+  observed_at TEXT NOT NULL,
+  created_at TEXT NOT NULL
+)`);
+      db.exec(`CREATE INDEX IF NOT EXISTS idx_domain_snapshots_watch
+        ON domain_snapshots(domain_watch_id, observed_at)`);
+    },
+  },
+  {
+    version: 9,
+    name: "weekly_digest",
+    up: (db) => {
+      db.exec(`CREATE TABLE IF NOT EXISTS weekly_digests (
+  week_key TEXT PRIMARY KEY,
+  status TEXT NOT NULL CHECK (status IN ('SENDING', 'PENDING', 'SENT', 'FAILED')),
+  attempts INTEGER NOT NULL DEFAULT 0,
+  locked_at TEXT,
+  next_attempt_at TEXT,
+  last_error TEXT,
+  sent_at TEXT,
+  created_at TEXT NOT NULL
+)`);
+      db.exec(`CREATE TABLE IF NOT EXISTS digest_requests (
+  id TEXT PRIMARY KEY,
+  requested_at TEXT NOT NULL,
+  claimed_at TEXT
+)`);
+    },
+  },
+  {
+    version: 10,
+    name: "dns_snapshots",
+    up: (db) => {
+      db.exec(`CREATE TABLE IF NOT EXISTS dns_snapshots (
+  id TEXT PRIMARY KEY,
+  domain_watch_id TEXT NOT NULL REFERENCES domain_watches(id) ON DELETE CASCADE,
+  records_json TEXT NOT NULL,
+  observed_at TEXT NOT NULL,
+  created_at TEXT NOT NULL
+)`);
+      db.exec(`CREATE INDEX IF NOT EXISTS idx_dns_snapshots_watch
+        ON dns_snapshots(domain_watch_id, observed_at)`);
+    },
+  },
+  {
+    version: 11,
+    name: "ssl_snapshots",
+    up: (db) => {
+      // fingerprint NULL = "sem certificado" (domínio sem HTTPS).
+      db.exec(`CREATE TABLE IF NOT EXISTS ssl_snapshots (
+  id TEXT PRIMARY KEY,
+  domain_watch_id TEXT NOT NULL REFERENCES domain_watches(id) ON DELETE CASCADE,
+  fingerprint TEXT,
+  issuer TEXT,
+  subject TEXT,
+  sans_json TEXT,
+  valid_from TEXT,
+  valid_to TEXT,
+  authorized INTEGER CHECK (authorized IN (0, 1)),
+  authorization_error TEXT,
+  observed_at TEXT NOT NULL,
+  created_at TEXT NOT NULL
+)`);
+      db.exec(`CREATE INDEX IF NOT EXISTS idx_ssl_snapshots_watch
+        ON ssl_snapshots(domain_watch_id, observed_at)`);
+    },
+  },
 ];
 
 function currentVersion(db: DatabaseSync): number {

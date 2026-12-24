@@ -20,13 +20,19 @@ export type DomainEventType =
   | "RELEASE_DETECTED"
   | "RELEASE_CANDIDATURE_OPEN"
   | "RELEASE_COMPETITIVE"
-  | "RELEASE_CLOSED";
+  | "RELEASE_CLOSED"
+  | "DNS_CHANGED"
+  | "SSL_CHANGED"
+  | "SSL_EXPIRING"
+  | "SSL_INVALID";
 
 export type DomainEventSource =
   | "whois"
   | "rdap"
   | "isavail"
   | "release_collector"
+  | "dns"
+  | "ssl"
   | "system"
   | "user";
 

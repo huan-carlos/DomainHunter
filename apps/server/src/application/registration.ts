@@ -22,6 +22,7 @@ import {
   type Logger,
   type DomainEvent,
   type DomainEventRepository,
+  type DomainSnapshotRepository,
   type DomainWatch,
   type DomainWatchRepository,
   type InitialCheckSource,
@@ -59,6 +60,8 @@ export interface RegistrationDeps {
   settings?: Pick<NotificationSettingsRepository, "get">;
   /** Tag store: applies `options.tags` (and clears stale tags on reactivation). */
   tags?: Pick<TagRepository, "setTags">;
+  /** Instantâneos WHOIS/RDAP para o diff de alterações. */
+  snapshots?: DomainSnapshotRepository;
   /** Registra cadastros, reativações e o resultado da checagem inicial. */
   logger?: Logger;
 }
@@ -187,6 +190,7 @@ export async function registerDomain(
   const checkService = createInitialCheckService({
     watches: deps.watches,
     events: deps.events,
+    ...(deps.snapshots != null ? { snapshots: deps.snapshots } : {}),
     clock,
     ...(deps.frequencies != null ? { frequencies: deps.frequencies } : {}),
     ...(deps.approachingWindowMs != null

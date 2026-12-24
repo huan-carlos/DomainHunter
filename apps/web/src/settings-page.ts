@@ -28,7 +28,18 @@ export function renderSettingsPage(props: SettingsPageProps): string {
   const { settings, actionBase } = props;
   const notice = props.notice ?? null;
   const error = props.error ?? null;
-  const noticeText = notice === "saved" ? "Configurações salvas." : notice;
+  const noticeText =
+    notice === "saved"
+      ? "Configurações salvas."
+      : notice === "digest-queued"
+        ? "Resumo semanal na fila: o e-mail chega em instantes."
+        : notice === "digest-no-email"
+          ? null
+          : notice;
+  const digestError =
+    notice === "digest-no-email"
+      ? "Configure o SMTP e DOMAINHUNTER_NOTIFICATION_EMAIL_TO para enviar o resumo."
+      : null;
 
   let content: string;
   if (settings == null) {
@@ -57,8 +68,8 @@ export function renderSettingsPage(props: SettingsPageProps): string {
     (noticeText != null
       ? `<div class="notice notice--ok">${escapeHtml(noticeText)}</div>`
       : "") +
-    (error != null
-      ? `<div class="notice notice--error" data-testid="settings-error">${escapeHtml(error)}</div>`
+    (error != null || digestError != null
+      ? `<div class="notice notice--error" data-testid="settings-error">${escapeHtml(error ?? digestError ?? "")}</div>`
       : "");
 
   const body = `
@@ -68,6 +79,11 @@ export function renderSettingsPage(props: SettingsPageProps): string {
   </header>
   ${notices}
   ${content}
+  <form method="post" action="${escapeHtml(actionBase)}/settings/digest" class="settings" data-testid="digest-form">
+    <h2>Resumo semanal</h2>
+    <p class="field-hint">Envia agora, por e-mail, o resumo com expirações, janelas, mudanças de estado, contagem por estado e falhas de notificação. O envio automático semanal é ligado por DOMAINHUNTER_WEEKLY_DIGEST_DAY.</p>
+    <button type="submit" class="button" data-testid="digest-send">Enviar resumo agora</button>
+  </form>
   <p class="field-hint"><a href="${escapeHtml(actionBase)}/settings/tokens" data-testid="tokens-link">Gerenciar tokens de API</a></p>`;
 
   return pageShell({

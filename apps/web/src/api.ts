@@ -63,6 +63,52 @@ export interface TimelineDto {
   events: DomainEventDto[];
 }
 
+/** Uma alteração observada (`GET /domains/:id/changes`). */
+export interface ObservedChangeDto {
+  observedAt: string;
+  source: string;
+  changes: {
+    campo: string;
+    antes: string | boolean | string[] | null;
+    depois: string | boolean | string[] | null;
+    adicionados?: string[];
+    removidos?: string[];
+  }[];
+}
+
+/** DNS atual e histórico (`GET /domains/:id/dns`). */
+export interface DnsDto {
+  enabled: boolean;
+  intervalHours: number;
+  current: { observedAt: string; records: Record<string, string[]> } | null;
+  history: {
+    observedAt: string;
+    changes: { tipo: string; antes: string[]; depois: string[]; adicionados: string[]; removidos: string[] }[];
+  }[];
+}
+
+/** Certificado SSL atual e histórico (`GET /domains/:id/ssl`). */
+export interface SslDto {
+  enabled: boolean;
+  intervalHours: number;
+  current: {
+    observedAt: string;
+    state: "valid" | "expiring" | "invalid" | "none";
+    daysRemaining: number | null;
+    certificate: {
+      fingerprint: string;
+      issuer: string;
+      subject: string;
+      sans: string[];
+      validFrom: string;
+      validTo: string;
+      authorized: boolean;
+      authorizationError: string | null;
+    } | null;
+  } | null;
+  history: { observedAt: string; state: string; fingerprint: string | null; validTo: string | null }[];
+}
+
 /** Wire shape of a dashboard notification (RF-020, `serializeDashboardNotification`). */
 export interface NotificationDto {
   id: string;
@@ -170,6 +216,12 @@ export interface DomainApiClient {
   listTags(): Promise<string[]>;
   getDomain(id: string): Promise<DomainWatchDto>;
   getTimeline(id: string): Promise<DomainEventDto[]>;
+  /** Alterações observadas entre consultas (`GET /domains/:id/changes`). */
+  getChanges(id: string): Promise<ObservedChangeDto[]>;
+  /** DNS atual e histórico de mudanças (`GET /domains/:id/dns`). */
+  getDns(id: string): Promise<DnsDto>;
+  /** Certificado SSL atual e histórico (`GET /domains/:id/ssl`). */
+  getSsl(id: string): Promise<SslDto>;
   registerDomain(domain: string): Promise<RegisterDomainOutcome>;
   requestCheck(id: string): Promise<void>;
   setMonitoringState(id: string, state: "ACTIVE" | "PAUSED"): Promise<void>;
@@ -181,6 +233,8 @@ export interface DomainApiClient {
   clearNotifications(): Promise<{ cleared: number }>;
   /** iCalendar export (`GET /calendar.ics`), optionally for a single domain. */
   getCalendar(domainId?: string): Promise<string>;
+  /** Feed RSS (`GET /events.rss`), opcionalmente de um domínio. */
+  getEventsRss(domainId?: string): Promise<string>;
   /** `POST /domains/import` with a raw CSV or JSON body. */
   importDomains(body: string, contentType: "text/csv" | "application/json"): Promise<{ results: ImportResultDto[] }>;
   /** `GET /domains/export` as raw text. */
@@ -198,6 +252,8 @@ export interface DomainApiClient {
   }): Promise<{ applied: number; unknown: string[] }>;
   getSettings(): Promise<NotificationSettingsDto>;
   saveSettings(patch: { notificationEmail?: string | null; expirationNoticeDaysList?: number[] }): Promise<NotificationSettingsDto>;
+  /** `POST /digest/send`: pede o envio imediato do resumo semanal (202). */
+  requestDigestSend(): Promise<void>;
   listApiTokens(): Promise<ApiTokenDto[]>;
   createApiToken(input: { name: string; scope: "read" | "write"; expiresInDays?: number }): Promise<CreatedApiTokenDto>;
   revokeApiToken(id: string): Promise<void>;
@@ -342,6 +398,18 @@ export function createApiClient(options: ApiClientOptions): DomainApiClient {
       const dto = await request<TimelineDto>(`/domains/${encodeURIComponent(id)}/timeline`);
       return dto.events;
     },
+    async getChanges(id: string) {
+      const dto = await request<{ changes: ObservedChangeDto[] }>(
+        `/domains/${encodeURIComponent(id)}/changes`,
+      );
+      return dto.changes;
+    },
+    async getDns(id: string) {
+      return request<DnsDto>(`/domains/${encodeURIComponent(id)}/dns`);
+    },
+    async getSsl(id: string) {
+      return request<SslDto>(`/domains/${encodeURIComponent(id)}/ssl`);
+    },
     async registerDomain(domain: string): Promise<RegisterDomainOutcome> {
       let res: Response;
       try {
@@ -422,6 +490,18 @@ export function createApiClient(options: ApiClientOptions): DomainApiClient {
       if (!res.ok) throw new ApiError(res.status, `request failed with status ${res.status}`);
       return text;
     },
+    async getEventsRss(domainId?: string) {
+      const query = domainId != null ? `?domain=${encodeURIComponent(domainId)}` : "";
+      let res: Response;
+      try {
+        res = await doFetch(`${base}/events.rss${query}`);
+      } catch (error) {
+        throw new ApiError(0, error instanceof Error ? error.message : "network error", "network_error");
+      }
+      const text = await res.text();
+      if (!res.ok) throw new ApiError(res.status, `request failed with status ${res.status}`);
+      return text;
+    },
     async importDomains(body, contentType) {
       return request<{ results: ImportResultDto[] }>(`/domains/import`, {
         method: "POST",
@@ -477,6 +557,9 @@ export function createApiClient(options: ApiClientOptions): DomainApiClient {
         method: "PUT",
         body: JSON.stringify(patch),
       });
+    },
+    async requestDigestSend() {
+      await request<unknown>(`/digest/send`, { method: "POST" });
     },
     async listApiTokens() {
       const body = await request<{ tokens: ApiTokenDto[] }>(`/api-tokens`);

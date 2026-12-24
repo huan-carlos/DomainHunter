@@ -18,10 +18,16 @@
  *   POST /notification-preferences/bulk         — one rule for many domains
  *   GET  /domains/:id        — detail (state, dates, monitoring)
  *   GET  /domains/:id/timeline — audit event timeline (RF-017, AC10)
+ *   GET  /domains/:id/changes — alterações observadas entre consultas WHOIS/RDAP
+ *   GET  /domains/:id/dns    — DNS atual e histórico de mudanças (monitoramento opt-in)
+ *   GET  /domains/:id/ssl    — certificado SSL atual e histórico (monitoramento opt-in)
  *   POST /domains/:id/check  — manual immediate check (enqueue job, RF-027)
  *   PATCH /domains/:id       — pause/resume monitoring (RF-022), tags and notes
  *   DELETE /domains/:id      — stop/remove monitoring (RF-023)
+ *   POST /digest/send        — pede o envio imediato do resumo semanal (202; 409 sem e-mail)
  *   GET  /calendar.ics       — iCalendar export (optional ?domain=<id>)
+ *   GET  /events.rss         — feed RSS 2.0 dos 50 eventos notificáveis mais recentes (?domain=<id>)
+ *   GET  /metrics            — métricas Prometheus (texto 0.0.4)
  *   GET  /health             — healthcheck
  *
  * Responses are JSON; dates are ISO-8601 UTC (RNF-018). The app is built on
@@ -49,12 +55,25 @@ import {
   type PreferenceRule,
   DEFAULT_EXPIRATION_NOTICE_DAYS,
   generateCalendar,
+  generateRss,
+  renderPrometheus,
+  RSS_MAX_ITEMS,
+  type EventFeedRepository,
+  type MetricsRepository,
   normalizeNoticeDays,
   type PhaseFrequency,
   type ReleaseProcessRepository,
   type ScheduledJobRepository,
   type StatsRepository,
+  type DomainSnapshotRepository,
+  observedChanges,
+  dnsHistory,
+  type DnsSnapshotRepository,
+  sslDaysRemaining,
+  sslState,
+  type SslSnapshotRepository,
   type TagRepository,
+  type WeeklyDigestRepository,
   normalizeNotes,
   normalizeTags,
   TagValidationError,
@@ -86,8 +105,30 @@ export interface DomainAppDeps {
   activeChannels?: () => NotificationChannel[];
   /** Per-domain tags (also used by filters and import/export). */
   tags?: TagRepository;
+  /** Instantâneos WHOIS/RDAP (`GET /domains/:id/changes`). */
+  snapshots?: DomainSnapshotRepository;
+  /** Instantâneos de DNS (`GET /domains/:id/dns`). */
+  dnsSnapshots?: DnsSnapshotRepository;
+  /** Configuração do monitoramento de DNS (padrão: desligado, 24 h). */
+  dnsMonitor?: () => { enabled: boolean; intervalHours: number };
+  /** Instantâneos de SSL (`GET /domains/:id/ssl`). */
+  sslSnapshots?: SslSnapshotRepository;
+  /** Configuração do monitoramento de SSL (padrão: desligado, 24 h). */
+  sslMonitor?: () => { enabled: boolean; intervalHours: number };
   /** Aggregated dashboard statistics (`GET /stats`). */
   stats?: StatsRepository;
+  /** Pedidos de envio do resumo semanal (`POST /digest/send`); o worker envia. */
+  digests?: WeeklyDigestRepository;
+  /** True quando SMTP e destinatário estão configurados (padrão: falso). */
+  digestEmailConfigured?: () => boolean;
+  /** Eventos notificáveis para o feed RSS (`GET /events.rss`). */
+  eventFeed?: EventFeedRepository;
+  /** Contagens agregadas para `GET /metrics`. */
+  metrics?: MetricsRepository;
+  /** URL pública do painel (`DOMAINHUNTER_PUBLIC_URL`); base dos links do feed. */
+  publicUrl?: string;
+  /** Versão exposta em `domainhunter_build_info`. */
+  version?: string;
   /** Release processes, used by the calendar export. */
   releaseProcesses?: ReleaseProcessRepository;
   providers: {
@@ -436,6 +477,23 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
     sendJson(res, 200, { cleared });
   }
 
+  /** POST /digest/send: enfileira o envio imediato do resumo; o worker entrega. */
+  function handlePostDigestSend(res: ServerResponse): void {
+    if (!deps.digests) {
+      sendJson(res, 501, { error: "digest_unavailable" });
+      return;
+    }
+    if (!(deps.digestEmailConfigured?.() ?? false)) {
+      sendJson(res, 409, {
+        error: "email_not_configured",
+        message: "Configure o SMTP e DOMAINHUNTER_NOTIFICATION_EMAIL_TO para enviar o resumo.",
+      });
+      return;
+    }
+    const request = deps.digests.requestManual(deps.clock?.() ?? new Date().toISOString());
+    sendJson(res, 202, { status: "queued", requestId: request.id });
+  }
+
   /** Read notification settings (RF-021): alert email + expiration lead time. */
   function handleGetSettings(_req: IncomingMessage, res: ServerResponse): void {
     if (!deps.settings) {
@@ -551,6 +609,7 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
           : {}),
         ...(deps.settings != null ? { settings: deps.settings } : {}),
         ...(deps.tags != null ? { tags: deps.tags } : {}),
+        ...(deps.snapshots != null ? { snapshots: deps.snapshots } : {}),
         logger,
       });
     } catch (error) {
@@ -606,6 +665,7 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
               : {}),
             ...(deps.settings != null ? { settings: deps.settings } : {}),
             ...(deps.tags != null ? { tags: deps.tags } : {}),
+            ...(deps.snapshots != null ? { snapshots: deps.snapshots } : {}),
             logger,
           },
           { ...options, deferInitialCheck: true },
@@ -747,6 +807,106 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
     sendJson(res, 200, {
       domainId: id,
       events: deps.events.findByDomainWatchId(id).map(serializeEvent),
+    });
+  }
+
+  /** Alterações observadas entre consultas bem-sucedidas (WHOIS/RDAP). */
+  function handleGetChanges(id: string, url: URL, res: ServerResponse): void {
+    const watch = deps.watches.findById(id);
+    if (!watch) {
+      sendJson(res, 404, { error: "not_found", id });
+      return;
+    }
+    let limit = 20;
+    const rawLimit = url.searchParams.get("limit");
+    if (rawLimit != null) {
+      if (!/^\d+$/.test(rawLimit) || Number(rawLimit) < 1 || Number(rawLimit) > 100) {
+        sendJson(res, 400, {
+          error: "invalid_limit",
+          message: "limit deve ser um inteiro de 1 a 100",
+        });
+        return;
+      }
+      limit = Number(rawLimit);
+    }
+    const stored = deps.snapshots?.findByDomainWatchId(id) ?? [];
+    sendJson(res, 200, { domainId: id, changes: observedChanges(stored, limit) });
+  }
+
+  /** DNS atual e histórico de mudanças; `enabled` informa se o monitoramento está ligado. */
+  function handleGetDns(id: string, url: URL, res: ServerResponse): void {
+    const watch = deps.watches.findById(id);
+    if (!watch) {
+      sendJson(res, 404, { error: "not_found", id });
+      return;
+    }
+    let limit = 20;
+    const rawLimit = url.searchParams.get("limit");
+    if (rawLimit != null) {
+      if (!/^\d+$/.test(rawLimit) || Number(rawLimit) < 1 || Number(rawLimit) > 50) {
+        sendJson(res, 400, {
+          error: "invalid_limit",
+          message: "limit deve ser um inteiro de 1 a 50",
+        });
+        return;
+      }
+      limit = Number(rawLimit);
+    }
+    const config = deps.dnsMonitor?.() ?? { enabled: false, intervalHours: 24 };
+    const stored = deps.dnsSnapshots?.findByDomainWatchId(id) ?? [];
+    const current = stored[0];
+    sendJson(res, 200, {
+      domainId: id,
+      enabled: config.enabled,
+      intervalHours: config.intervalHours,
+      current: current != null ? { observedAt: current.observedAt, records: current.records } : null,
+      history: dnsHistory(stored, limit),
+    });
+  }
+
+  /** Certificado SSL atual e histórico; `enabled` informa se o monitoramento está ligado. */
+  function handleGetSsl(id: string, url: URL, res: ServerResponse): void {
+    const watch = deps.watches.findById(id);
+    if (!watch) {
+      sendJson(res, 404, { error: "not_found", id });
+      return;
+    }
+    let limit = 20;
+    const rawLimit = url.searchParams.get("limit");
+    if (rawLimit != null) {
+      if (!/^\d+$/.test(rawLimit) || Number(rawLimit) < 1 || Number(rawLimit) > 50) {
+        sendJson(res, 400, {
+          error: "invalid_limit",
+          message: "limit deve ser um inteiro de 1 a 50",
+        });
+        return;
+      }
+      limit = Number(rawLimit);
+    }
+    const config = deps.sslMonitor?.() ?? { enabled: false, intervalHours: 24 };
+    const now = deps.clock?.() ?? new Date().toISOString();
+    const stored = deps.sslSnapshots?.findByDomainWatchId(id) ?? [];
+    const current = stored[0];
+    sendJson(res, 200, {
+      domainId: id,
+      enabled: config.enabled,
+      intervalHours: config.intervalHours,
+      current:
+        current != null
+          ? {
+              observedAt: current.observedAt,
+              state: sslState(current.certificate, now),
+              daysRemaining:
+                current.certificate != null ? sslDaysRemaining(current.certificate.validTo, now) : null,
+              certificate: current.certificate,
+            }
+          : null,
+      history: stored.slice(0, limit).map((snap) => ({
+        observedAt: snap.observedAt,
+        state: sslState(snap.certificate, snap.observedAt),
+        fingerprint: snap.certificate?.fingerprint ?? null,
+        validTo: snap.certificate?.validTo ?? null,
+      })),
     });
   }
 
@@ -907,6 +1067,50 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
     res.end(body);
   }
 
+  /** Feed RSS dos eventos notificáveis mais recentes. */
+  function handleGetEventsRss(url: URL, res: ServerResponse): void {
+    const domainId = url.searchParams.get("domain");
+    let domain: string | null = null;
+    if (domainId != null && domainId !== "") {
+      const watch = deps.watches.findById(domainId);
+      if (!watch) {
+        sendJson(res, 404, { error: "not_found", id: domainId });
+        return;
+      }
+      domain = watch.domain;
+    }
+    const events =
+      deps.eventFeed?.listRecent({
+        limit: RSS_MAX_ITEMS,
+        ...(domain != null ? { domainWatchId: domainId as string } : {}),
+      }) ?? [];
+    const body = generateRss({
+      events,
+      baseUrl: deps.publicUrl ?? null,
+      domain,
+      now: deps.clock?.() ?? new Date().toISOString(),
+    });
+    res.writeHead(200, {
+      "content-type": "application/rss+xml; charset=utf-8",
+      "connection": "close",
+    });
+    res.end(body);
+  }
+
+  /** Métricas no formato texto do Prometheus. */
+  function handleGetMetrics(res: ServerResponse): void {
+    if (!deps.metrics) {
+      sendJson(res, 501, { error: "not_available" });
+      return;
+    }
+    const snapshot = deps.metrics.collect(deps.clock?.() ?? new Date().toISOString());
+    res.writeHead(200, {
+      "content-type": "text/plain; version=0.0.4; charset=utf-8",
+      "connection": "close",
+    });
+    res.end(renderPrometheus(snapshot, deps.version ?? "dev"));
+  }
+
   function handleHealth(_req: IncomingMessage, res: ServerResponse): void {
     sendJson(res, 200, { status: "ok", service: "domainhunter-server" });
   }
@@ -925,6 +1129,16 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
 
         if (method === "GET" && path === "/calendar.ics") {
           handleGetCalendar(url, res);
+          return;
+        }
+
+        if (method === "GET" && path === "/events.rss") {
+          handleGetEventsRss(url, res);
+          return;
+        }
+
+        if (method === "GET" && path === "/metrics") {
+          handleGetMetrics(res);
           return;
         }
 
@@ -1008,6 +1222,24 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
           return;
         }
 
+        const changesMatch = path.match(/^\/domains\/([^/]+)\/changes$/);
+        if (method === "GET" && changesMatch) {
+          handleGetChanges(decodeURIComponent(changesMatch[1] ?? ""), url, res);
+          return;
+        }
+
+        const dnsMatch = path.match(/^\/domains\/([^/]+)\/dns$/);
+        if (method === "GET" && dnsMatch) {
+          handleGetDns(decodeURIComponent(dnsMatch[1] ?? ""), url, res);
+          return;
+        }
+
+        const sslMatch = path.match(/^\/domains\/([^/]+)\/ssl$/);
+        if (method === "GET" && sslMatch) {
+          handleGetSsl(decodeURIComponent(sslMatch[1] ?? ""), url, res);
+          return;
+        }
+
         const notificationsMatch = path.match(/^\/domains\/([^/]+)\/notifications$/);
         if (method === "GET" && notificationsMatch) {
           handleGetNotifications(decodeURIComponent(notificationsMatch[1] ?? ""), req, res);
@@ -1027,6 +1259,11 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
 
         if (method === "POST" && path === "/notifications/clear") {
           handlePostNotificationsClear(req, res);
+          return;
+        }
+
+        if (method === "POST" && path === "/digest/send") {
+          handlePostDigestSend(res);
           return;
         }
 

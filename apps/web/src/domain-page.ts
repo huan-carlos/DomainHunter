@@ -15,7 +15,7 @@ import {
   type MonitoringPhase,
   type WatchPriority,
 } from "@domainhunter/domain-core";
-import type { DomainEventDto, DomainWatchDto, PreferenceMatrixDto } from "./api.ts";
+import type { DnsDto, SslDto, DomainEventDto, DomainWatchDto, ObservedChangeDto, PreferenceMatrixDto } from "./api.ts";
 import { renderDomainPreferencesCard } from "./preferences-page.ts";
 import { EVENT_TYPE_LABELS } from "./labels.ts";
 import {
@@ -32,6 +32,12 @@ export { formatDateTime } from "./design-system.ts";
 export interface DomainPageProps {
   watch: DomainWatchDto;
   events: DomainEventDto[];
+  /** Alterações observadas entre consultas WHOIS/RDAP (mais novas primeiro). */
+  changes?: ObservedChangeDto[];
+  /** DNS atual e mudanças (`GET /domains/:id/dns`); null quando a API não respondeu. */
+  dns?: DnsDto | null;
+  /** Certificado SSL (`GET /domains/:id/ssl`); null quando a API não respondeu. */
+  ssl?: SslDto | null;
   /** Base URL used to build the action form targets (same-origin web server). */
   actionBase: string;
   /** Official registrar flow URL ("Registrar domínio", RF-032). */
@@ -69,6 +75,8 @@ export const SOURCE_LABELS: Record<string, string> = {
   whois: "WHOIS",
   rdap: "RDAP",
   isavail: "ISAVAIL",
+  dns: "DNS",
+  ssl: "SSL",
   release_collector: "Coletor de liberação",
   system: "Sistema",
   user: "Usuário",
@@ -141,6 +149,164 @@ function timelineRow(event: DomainEventDto): string {
     <span class="timeline-type">${escapeHtml(EVENT_TYPE_LABELS[event.type] ?? event.type)}</span>
     ${change}
   </li>`;
+}
+
+const CHANGE_FIELD_LABELS: Record<string, string> = {
+  exists: "Registro existe",
+  owner: "Titular",
+  ownerId: "Identificador do titular",
+  expiresAt: "Expiração",
+  createdAt: "Criação",
+  changedAt: "Última alteração no registro",
+  status: "Status (EPP)",
+  nameServers: "Servidores DNS",
+};
+
+const DATE_FIELDS = new Set(["expiresAt", "createdAt", "changedAt"]);
+
+function changeValue(campo: string, value: string | boolean | string[] | null): string {
+  if (value == null || (Array.isArray(value) && value.length === 0)) return "—";
+  if (typeof value === "boolean") return value ? "sim" : "não";
+  if (Array.isArray(value)) return value.join(", ");
+  return DATE_FIELDS.has(campo) ? formatDateTime(value) : value;
+}
+
+function changeLine(change: ObservedChangeDto["changes"][number]): string {
+  const label = CHANGE_FIELD_LABELS[change.campo] ?? change.campo;
+  let detail = "";
+  if (change.adicionados != null || change.removidos != null) {
+    const parts: string[] = [];
+    if ((change.adicionados ?? []).length > 0) parts.push(`adicionados: ${change.adicionados!.join(", ")}`);
+    if ((change.removidos ?? []).length > 0) parts.push(`removidos: ${change.removidos!.join(", ")}`);
+    detail = ` <span class="muted">(${escapeHtml(parts.join("; "))})</span>`;
+  }
+  return `<li><strong>${escapeHtml(label)}:</strong> ${escapeHtml(changeValue(change.campo, change.antes))} → ${escapeHtml(changeValue(change.campo, change.depois))}${detail}</li>`;
+}
+
+/** Seção "Alterações observadas": antes → depois por consulta (tudo escapado). */
+export function renderChangesCard(changes: ObservedChangeDto[]): string {
+  const body =
+    changes.length > 0
+      ? changes
+          .map((entry) => {
+            const source = SOURCE_LABELS[entry.source] ?? entry.source;
+            return `<div class="change-entry" data-testid="change-entry">
+        <p><time>${escapeHtml(formatDateTime(entry.observedAt))}</time> · ${escapeHtml(source)}</p>
+        <ul>${entry.changes.map(changeLine).join("")}</ul>
+      </div>`;
+          })
+          .join("")
+      : `<p class="muted" data-testid="changes-empty">Nenhuma alteração observada ainda. As mudanças aparecem aqui quando uma consulta bem-sucedida trouxer dados diferentes da anterior.</p>`;
+  return `<section class="card" data-testid="changes-card">
+    <h2>Alterações observadas</h2>
+    ${body}
+  </section>`;
+}
+
+const DNS_TYPE_ORDER = ["A", "AAAA", "MX", "NS", "TXT", "CNAME"];
+
+/** Seção "DNS": registros atuais e mudanças; mensagem quando o monitoramento está desligado (tudo escapado). */
+export function renderDnsCard(dns: DnsDto | null | undefined): string {
+  let body: string;
+  if (dns == null) {
+    body = `<p class="muted" data-testid="dns-unavailable">Não foi possível carregar os dados de DNS agora.</p>`;
+  } else if (!dns.enabled) {
+    body = `<p class="muted" data-testid="dns-disabled">O monitoramento de DNS está desligado. Para ligar, defina <code>DOMAINHUNTER_DNS_MONITOR=true</code> no serviço de automações (padrão: desligado).</p>`;
+  } else if (dns.current == null) {
+    body = `<p class="muted" data-testid="dns-empty">Aguardando a primeira consulta de DNS (a cada ${escapeHtml(String(dns.intervalHours))} h).</p>`;
+  } else {
+    const rows = DNS_TYPE_ORDER.map((type) => {
+      const values = dns.current!.records[type] ?? [];
+      const cell =
+        values.length > 0
+          ? values.map((v) => `<code>${escapeHtml(v)}</code>`).join("<br />")
+          : `<span class="muted">—</span>`;
+      return dataRow(type, cell);
+    }).join("");
+    const history =
+      dns.history.length > 0
+        ? dns.history
+            .map(
+              (entry) => `<div class="change-entry" data-testid="dns-change">
+        <p><time>${escapeHtml(formatDateTime(entry.observedAt))}</time></p>
+        <ul>${entry.changes
+          .map((change) => {
+            const parts: string[] = [];
+            if (change.adicionados.length > 0) parts.push(`adicionados: ${change.adicionados.join(", ")}`);
+            if (change.removidos.length > 0) parts.push(`removidos: ${change.removidos.join(", ")}`);
+            return `<li><strong>${escapeHtml(change.tipo)}:</strong> ${escapeHtml(parts.join("; "))}</li>`;
+          })
+          .join("")}</ul>
+      </div>`,
+            )
+            .join("")
+        : `<p class="muted" data-testid="dns-no-changes">Nenhuma mudança de DNS registrada desde a primeira leitura.</p>`;
+    body = `<p class="muted">Última leitura: <time>${escapeHtml(formatDateTime(dns.current.observedAt))}</time> (a cada ${escapeHtml(String(dns.intervalHours))} h)</p>
+    <dl class="detail" data-testid="dns-records">${rows}</dl>
+    <h3>Mudanças</h3>
+    ${history}`;
+  }
+  return `<section class="card" data-testid="dns-card">
+    <h2>DNS</h2>
+    ${body}
+  </section>`;
+}
+
+const SSL_STATE_LABELS: Record<string, string> = {
+  valid: "Válido",
+  expiring: "Perto de expirar",
+  invalid: "Não confiável",
+  none: "Sem certificado",
+};
+
+/** Seção "Certificado SSL": estado, validade e emissor; mensagem quando o monitoramento está desligado (tudo escapado). */
+export function renderSslCard(ssl: SslDto | null | undefined): string {
+  let body: string;
+  if (ssl == null) {
+    body = `<p class="muted" data-testid="ssl-unavailable">Não foi possível carregar os dados do certificado agora.</p>`;
+  } else if (!ssl.enabled) {
+    body = `<p class="muted" data-testid="ssl-disabled">O monitoramento de SSL está desligado. Para ligar, defina <code>DOMAINHUNTER_SSL_MONITOR=true</code> no serviço de automações (padrão: desligado).</p>`;
+  } else if (ssl.current == null) {
+    body = `<p class="muted" data-testid="ssl-empty">Aguardando a primeira leitura do certificado (a cada ${escapeHtml(String(ssl.intervalHours))} h).</p>`;
+  } else {
+    const cur = ssl.current;
+    const stateLabel = SSL_STATE_LABELS[cur.state] ?? cur.state;
+    const head = `<p class="muted">Última leitura: <time>${escapeHtml(formatDateTime(cur.observedAt))}</time> (a cada ${escapeHtml(String(ssl.intervalHours))} h)</p>`;
+    if (cur.certificate == null) {
+      body = `${head}
+    <p data-testid="ssl-none"><strong>${escapeHtml(stateLabel)}.</strong> O domínio não respondeu com HTTPS na última leitura.</p>`;
+    } else {
+      const cert = cur.certificate;
+      const remaining =
+        cur.daysRemaining == null
+          ? ""
+          : cur.daysRemaining < 0
+            ? ` (expirou há ${escapeHtml(String(-cur.daysRemaining))} dia${cur.daysRemaining === -1 ? "" : "s"})`
+            : ` (faltam ${escapeHtml(String(cur.daysRemaining))} dia${cur.daysRemaining === 1 ? "" : "s"})`;
+      const sans =
+        cert.sans.length > 0
+          ? cert.sans.map((v) => `<code>${escapeHtml(v)}</code>`).join("<br />")
+          : `<span class="muted">—</span>`;
+      const trust = cert.authorized
+        ? "Confiável"
+        : `Não confiável (${escapeHtml(cert.authorizationError ?? "motivo desconhecido")})`;
+      body = `${head}
+    <dl class="detail" data-testid="ssl-details" data-state="${escapeHtml(cur.state)}">
+      ${dataRow("Estado", `<strong>${escapeHtml(stateLabel)}</strong>`)}
+      ${dataRow("Confiança", trust)}
+      ${dataRow("Válido de", `<time>${escapeHtml(formatDateTime(cert.validFrom))}</time>`)}
+      ${dataRow("Válido até", `<time>${escapeHtml(formatDateTime(cert.validTo))}</time>${remaining}`)}
+      ${dataRow("Emissor", escapeHtml(cert.issuer))}
+      ${dataRow("Assunto", escapeHtml(cert.subject))}
+      ${dataRow("Nomes (SANs)", sans)}
+      ${dataRow("Fingerprint SHA-256", `<code>${escapeHtml(cert.fingerprint)}</code>`)}
+    </dl>`;
+    }
+  }
+  return `<section class="card" data-testid="ssl-card">
+    <h2>Certificado SSL</h2>
+    ${body}
+  </section>`;
 }
 
 function monitoringActions(watch: DomainWatchDto, actionBase: string): string {
@@ -320,6 +486,12 @@ export function renderDomainPage(props: DomainPageProps): string {
       <a class="button button--ghost" href="${escapeHtml(registrarUrl)}" target="_blank" rel="noopener noreferrer">Registrar domínio (Registro.br) ↗</a>
     </div>
   </section>
+
+  ${renderChangesCard(props.changes ?? [])}
+
+  ${renderDnsCard(props.dns)}
+
+  ${renderSslCard(props.ssl)}
 
   <section class="card">
     <h2>Linha do tempo</h2>

@@ -11,6 +11,8 @@ O arquivo [`.env.example`](../.env.example) lista as variáveis com comentários
 | `DOMAINHUNTER_API_TOKEN` | Token de administração da API (mínimo 32 caracteres, sem espaços). Obrigatório no servidor e no painel | nenhum |
 | `DOMAINHUNTER_PASSWORD` | Senha do painel. Obrigatória no Compose; fora dele, sem valor vale `domainhunter`, **troque antes de expor** | `domainhunter` |
 | `DOMAINHUNTER_API_AUTH` | `disabled` desliga a autenticação da API. Só para desenvolvimento local | ligada |
+| `DOMAINHUNTER_PUBLIC_URL` | URL pública do painel (servidor da API); base dos links de `/events.rss`. Sem ela, os itens não têm link | vazio |
+| `DOMAINHUNTER_VERSION` | Rótulo `version` de `domainhunter_build_info` (servidor da API) | `0.1.0` |
 | `DOMAINHUNTER_TRUST_PROXY` | `true` usa o primeiro `X-Forwarded-For` como IP do cliente. Só atrás de proxy confiável | `false` |
 
 ### Processos e banco
@@ -40,6 +42,40 @@ O arquivo [`.env.example`](../.env.example) lista as variáveis com comentários
 | Discord | **`DISCORD_WEBHOOK_URL`** |
 | Telegram | **`TELEGRAM_BOT_TOKEN`**, **`TELEGRAM_CHAT_ID`**, `TELEGRAM_API_URL` |
 | Apprise | **`APPRISE_API_URL`** e (**`APPRISE_URLS`** ou **`APPRISE_KEY`**), `APPRISE_TAG` |
+
+### Monitoramento de DNS
+
+Opt-in e leve: consulta A, AAAA, MX, NS, TXT e CNAME de cada domínio ACTIVE e avisa quando algo muda. Desligado por padrão.
+
+| Variável | Função |
+| --- | --- |
+| `DOMAINHUNTER_DNS_MONITOR` | `true` liga o monitoramento. Defina no `automations` (quem consulta) e no `server` (para a API e o painel informarem que está ligado); o Compose já repassa aos dois |
+| `DOMAINHUNTER_DNS_INTERVAL_HOURS` | Intervalo entre consultas de um mesmo domínio, em horas; padrão 24, mínimo 1 |
+| `DOMAINHUNTER_DNS_SERVERS` | Servidores DNS separados por vírgula (`1.1.1.1,8.8.8.8`, porta opcional `ip:porta`); opcional, padrão os do sistema. Entradas inválidas são ignoradas com aviso |
+
+Cada consulta tem tempo limite de 5 s e uma tentativa. Os jobs seguem a fila do worker e usam o mesmo espaçamento das consultas iniciais (`INITIAL_CHECK_MIN_INTERVAL_MS`), sem rajadas. Falha de consulta é repetida pela fila e nunca grava dados nem evento.
+
+### Monitoramento de SSL
+
+Opt-in e leve: lê o certificado de cada domínio ACTIVE na porta 443 e avisa quando ele muda, está perto de expirar ou não é confiável. Desligado por padrão. Só faz o handshake TLS (nenhum dado é enviado, nenhuma requisição HTTP).
+
+| Variável | Função |
+| --- | --- |
+| `DOMAINHUNTER_SSL_MONITOR` | `true` liga o monitoramento. Defina no `automations` (quem consulta) e no `server` (para a API e o painel informarem que está ligado); o Compose já repassa aos dois |
+| `DOMAINHUNTER_SSL_INTERVAL_HOURS` | Intervalo entre leituras de um mesmo domínio, em horas; padrão 24, mínimo 1 |
+
+Cada leitura tem tempo limite de 8 s. Os jobs seguem a fila do worker (a mesma do DNS) e usam o mesmo espaçamento das consultas iniciais (`INITIAL_CHECK_MIN_INTERVAL_MS`). Domínio sem HTTPS vira "sem certificado" (sem evento); falha transitória é repetida pela fila e nunca altera o último instantâneo.
+
+### Resumo semanal
+
+O worker envia uma vez por semana um e-mail com expirações dos próximos 30 dias, janelas e liberações, mudanças de estado da semana, contagem por estado e notificações com falha. Usa o SMTP e o destinatário do canal de e-mail.
+
+| Variável | Função |
+| --- | --- |
+| `DOMAINHUNTER_WEEKLY_DIGEST_DAY` | Dia da semana, de 0 (domingo) a 6 (sábado). Ausente ou vazio desliga o envio automático |
+| `DOMAINHUNTER_WEEKLY_DIGEST_HOUR` | Hora de 0 a 23 no fuso America/Sao_Paulo; padrão 8 |
+
+Valores inválidos desligam o resumo e registram um aviso no log do worker. No Compose, as duas variáveis chegam ao `automations`.
 
 Um canal só é ativado quando todas as suas variáveis obrigatórias estão presentes. No Compose, elas são declaradas uma vez em `x-notification-env` e chegam ao `server` (que decide quais canais a matriz de preferências oferece) e ao `automations` (que entrega).
 

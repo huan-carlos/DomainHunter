@@ -343,6 +343,7 @@ test("every API call carries the Bearer token (and it cannot be overridden)", as
   await client.listTags();
   await client.registerDomain("a.com.br");
   await client.getCalendar();
+  await client.getEventsRss();
   await client.exportDomains("csv");
   await client.importDomains("domain\na.com.br", "text/csv");
   await client.listApiTokens();
@@ -385,6 +386,69 @@ test("token management client maps the API payloads", async () => {
   assert.equal((await client.listApiTokens())[0]?.prefix, "dh_x");
   assert.equal((await client.createApiToken({ name: "ci", scope: "write", expiresInDays: 7 })).token, "dh_secret");
   await client.revokeApiToken("a/b");
+});
+
+test("getChanges chama /domains/:id/changes e devolve a lista", async () => {
+  const changes = [{ observedAt: "2026-08-11T12:00:00.000Z", source: "whois", changes: [] }];
+  let called = "";
+  const client = createApiClient({
+    baseUrl: "http://api.test",
+    fetchImpl: async (url) => {
+      called = String(url);
+      return jsonResponse({ domainId: "a b", changes });
+    },
+  });
+  assert.deepEqual(await client.getChanges("a b"), changes);
+  assert.equal(called, "http://api.test/domains/a%20b/changes");
+});
+
+test("requestDigestSend POSTs /digest/send", async () => {
+  let seen = "";
+  const client = createApiClient({
+    baseUrl: "http://api.test",
+    fetchImpl: async (url, init) => {
+      seen = `${init?.method} ${String(url)}`;
+      return jsonResponse({ status: "queued", requestId: "r1" }, 202);
+    },
+  });
+  await client.requestDigestSend();
+  assert.equal(seen, "POST http://api.test/digest/send");
+});
+
+test("requestDigestSend propaga 409 como ApiError", async () => {
+  const client = createApiClient({
+    baseUrl: "http://api.test",
+    fetchImpl: async () => jsonResponse({ error: "email_not_configured", message: "sem e-mail" }, 409),
+  });
+  await assert.rejects(client.requestDigestSend(), (e: unknown) => (e as { status?: number }).status === 409);
+});
+
+test("getDns chama /domains/:id/dns e devolve o corpo", async () => {
+  const dto = { enabled: true, intervalHours: 24, current: null, history: [] };
+  let called = "";
+  const client = createApiClient({
+    baseUrl: "http://api.test",
+    fetchImpl: async (url) => {
+      called = String(url);
+      return jsonResponse({ domainId: "a b", ...dto });
+    },
+  });
+  assert.equal((await client.getDns("a b")).enabled, true);
+  assert.equal(called, "http://api.test/domains/a%20b/dns");
+});
+
+test("getSsl chama /domains/:id/ssl e devolve o corpo", async () => {
+  const dto = { enabled: true, intervalHours: 24, current: null, history: [] };
+  let called = "";
+  const client = createApiClient({
+    baseUrl: "http://api.test",
+    fetchImpl: async (url) => {
+      called = String(url);
+      return jsonResponse({ domainId: "a b", ...dto });
+    },
+  });
+  assert.equal((await client.getSsl("a b")).enabled, true);
+  assert.equal(called, "http://api.test/domains/a%20b/ssl");
 });
 
 test("falha de rede é logada com a causa real e sem o token da API", async () => {

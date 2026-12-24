@@ -190,3 +190,78 @@ describe("tags and notes section", () => {
     assert.match(html, /Sem notas/);
   });
 });
+
+describe("renderChangesCard", () => {
+  it("mostra antes → depois, listas adicionadas/removidas e datas legíveis", async () => {
+    const { renderChangesCard } = await import("./domain-page.ts");
+    const html = renderChangesCard([
+      {
+        observedAt: "2026-08-11T12:00:00.000Z",
+        source: "rdap",
+        changes: [
+          { campo: "expiresAt", antes: "2026-09-01T00:00:00.000Z", depois: "2027-09-01T00:00:00.000Z" },
+          {
+            campo: "nameServers",
+            antes: ["a.ns"],
+            depois: ["b.ns"],
+            adicionados: ["b.ns"],
+            removidos: ["a.ns"],
+          },
+        ],
+      },
+    ]);
+    assert.match(html, /RDAP/);
+    assert.match(html, /Expiração:<\/strong> 01\/09\/2026.* → 01\/09\/2027/);
+    assert.match(html, /adicionados: b\.ns; removidos: a\.ns/);
+  });
+});
+
+describe("renderDnsCard", () => {
+  it("cobre desligado, aguardando, indisponível e com dados (escapado)", async () => {
+    const { renderDnsCard } = await import("./domain-page.ts");
+    assert.match(renderDnsCard({ enabled: false, intervalHours: 24, current: null, history: [] }), /dns-disabled/);
+    assert.match(renderDnsCard({ enabled: true, intervalHours: 6, current: null, history: [] }), /Aguardando a primeira consulta de DNS \(a cada 6 h\)/);
+    assert.match(renderDnsCard(null), /dns-unavailable/);
+    const html = renderDnsCard({
+      enabled: true,
+      intervalHours: 24,
+      current: { observedAt: "2026-08-11T12:00:00.000Z", records: { NS: ["a.ns"], MX: ["10 <b>x</b>"] } },
+      history: [],
+    });
+    assert.match(html, /dns-no-changes/);
+    assert.match(html, /10 &lt;b&gt;x&lt;\/b&gt;/);
+    assert.doesNotMatch(html, /<b>x<\/b>/);
+  });
+});
+
+describe("renderSslCard", () => {
+  const current = (over: object = {}) => ({
+    observedAt: "2026-08-11T12:00:00.000Z",
+    state: "valid" as const,
+    daysRemaining: 60,
+    certificate: {
+      fingerprint: "AA",
+      issuer: "CN=R3",
+      subject: "CN=a.com.br",
+      sans: [],
+      validFrom: "2026-06-01T00:00:00.000Z",
+      validTo: "2026-10-10T00:00:00.000Z",
+      authorized: true,
+      authorizationError: null,
+    },
+    ...over,
+  });
+  it("cobre desligado, aguardando, indisponível, sem certificado, expirado e válido", async () => {
+    const { renderSslCard } = await import("./domain-page.ts");
+    const base = { enabled: true, intervalHours: 6, history: [] };
+    assert.match(renderSslCard({ ...base, enabled: false, current: null }), /ssl-disabled/);
+    assert.match(renderSslCard({ ...base, current: null }), /Aguardando a primeira leitura do certificado \(a cada 6 h\)/);
+    assert.match(renderSslCard(null), /ssl-unavailable/);
+    assert.match(renderSslCard({ ...base, current: current({ state: "none", certificate: null, daysRemaining: null }) }), /ssl-none/);
+    assert.match(renderSslCard({ ...base, current: current({ state: "expiring", daysRemaining: -3 }) }), /expirou há 3 dias/);
+    const ok = renderSslCard({ ...base, current: current() });
+    assert.match(ok, /faltam 60 dias/);
+    assert.match(ok, /Confiável/);
+    assert.match(ok, /data-state="valid"/);
+  });
+});

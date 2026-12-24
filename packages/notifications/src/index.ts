@@ -4,3 +4,4 @@ export * from "./dedup.ts";
 export * from "./template.ts";
 export * from "./notification-service.ts";
 export * from "./webhook-providers.ts";
+export * from "./weekly-digest-service.ts";

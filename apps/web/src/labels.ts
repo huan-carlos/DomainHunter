@@ -128,6 +128,10 @@ export const EVENT_TYPE_LABELS: Record<string, string> = {
   RELEASE_CANDIDATURE_OPEN: "Candidatura aberta",
   RELEASE_COMPETITIVE: "Liberação competitiva",
   RELEASE_CLOSED: "Liberação encerrada",
+  DNS_CHANGED: "DNS alterado",
+  SSL_CHANGED: "Certificado SSL alterado",
+  SSL_EXPIRING: "Certificado SSL perto de expirar",
+  SSL_INVALID: "Certificado SSL inválido",
 };
 
 export function eventTypeLabel(eventType: string): string {

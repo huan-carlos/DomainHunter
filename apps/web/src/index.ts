@@ -470,6 +470,28 @@ export function createWebApp(options: WebAppOptions): WebApp {
           return;
         }
 
+        if (method === "GET" && path === "/events.rss") {
+          const domainId = url.searchParams.get("domain");
+          try {
+            const feed = await options.api.getEventsRss(
+              domainId != null && domainId !== "" ? domainId : undefined,
+            );
+            res.writeHead(200, {
+              "content-type": "application/rss+xml; charset=utf-8",
+              connection: "close",
+            });
+            res.end(feed);
+          } catch (error) {
+            const status = error instanceof ApiError && error.status === 404 ? 404 : 502;
+            sendHtml(
+              res,
+              status,
+              renderErrorPage("Feed indisponível", "Não foi possível gerar o feed de eventos."),
+            );
+          }
+          return;
+        }
+
         if (method === "GET" && path === "/notifications") {
           const notice = url.searchParams.get("notice");
           try {
@@ -758,6 +780,28 @@ export function createWebApp(options: WebAppOptions): WebApp {
           return;
         }
 
+        if (method === "POST" && path === "/settings/digest") {
+          try {
+            await options.api.requestDigestSend();
+            redirect(res, `${actionBase}/settings?notice=digest-queued`);
+          } catch (error) {
+            if (error instanceof ApiError && error.status === 409) {
+              redirect(res, `${actionBase}/settings?notice=digest-no-email`);
+              return;
+            }
+            const message =
+              error instanceof ApiError
+                ? error.message
+                : "Não foi possível pedir o envio do resumo.";
+            sendHtml(
+              res,
+              502,
+              renderSettingsPage({ settings: null, actionBase, error: message }),
+            );
+          }
+          return;
+        }
+
         if (method === "POST" && path === "/settings") {
           const form = await readFormBody(req);
           const notificationEmail = (form["notificationEmail"] ?? "").trim();
@@ -814,9 +858,12 @@ export function createWebApp(options: WebAppOptions): WebApp {
         const domainsMatch = path.match(/^\/domains\/([^/]+)$/);
         if (domainsMatch && method === "GET") {
           const id = decodeURIComponent(domainsMatch[1] ?? "");
-          const [watch, events, preferences] = await Promise.all([
+          const [watch, events, changes, dns, ssl, preferences] = await Promise.all([
             options.api.getDomain(id),
             options.api.getTimeline(id),
+            options.api.getChanges(id).catch(() => []),
+            options.api.getDns(id).catch(() => null),
+            options.api.getSsl(id).catch(() => null),
             options.api.getDomainNotificationPreferences(id).catch(() => null),
           ]);
           sendHtml(
@@ -825,6 +872,9 @@ export function createWebApp(options: WebAppOptions): WebApp {
             renderDomainPage({
               watch,
               events,
+              changes,
+              dns,
+              ssl,
               actionBase,
               registrarUrl,
               preferences,

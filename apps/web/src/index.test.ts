@@ -88,6 +88,15 @@ function makeApi(overrides: Partial<DomainApiClient> = {}): DomainApiClient {
     async getTimeline() {
       return [makeEvent()];
     },
+    async getChanges() {
+      return [];
+    },
+    async getDns() {
+      return { enabled: false, intervalHours: 24, current: null, history: [] };
+    },
+    async getSsl() {
+      return { enabled: false, intervalHours: 24, current: null, history: [] };
+    },
     async registerDomain(domain: string): Promise<RegisterDomainOutcome> {
       return {
         kind: "created",
@@ -148,11 +157,15 @@ function makeApi(overrides: Partial<DomainApiClient> = {}): DomainApiClient {
       };
     },
     async revokeApiToken() {},
+    async requestDigestSend() {},
     async getSettings() {
       return { notificationEmail: null, expirationNoticeDays: 90, expirationNoticeDaysList: [90, 30, 7, 2] };
     },
     async getCalendar(domainId?: string) {
       return `BEGIN:VCALENDAR\r\nX-TEST:${domainId ?? "all"}\r\nEND:VCALENDAR\r\n`;
+    },
+    async getEventsRss(domainId?: string) {
+      return `<?xml version="1.0"?><rss><!-- ${domainId ?? "all"} --></rss>`;
     },
     async importDomains(body) {
       const lines = body.split("\n").slice(1).filter((l) => l.trim() !== "");
@@ -466,6 +479,148 @@ describe("web app routes", () => {
       assert.match(body, /Pausar/);
       assert.match(body, /Encerrar monitoramento/);
       assert.match(body, /ISAVAIL/);
+    } finally {
+      await close();
+    }
+  });
+
+  it("GET /domains/:id mostra Alterações observadas (vazia e com itens escapados)", async () => {
+    const empty = await startApp(makeApi());
+    try {
+      const { body } = await get(empty.port, "/domains/watch-1");
+      assert.match(body, /Alterações observadas/);
+      assert.match(body, /Nenhuma alteração observada ainda/);
+    } finally {
+      await empty.close();
+    }
+    const api = makeApi({
+      getChanges: async () => [
+        {
+          observedAt: "2026-08-11T12:00:00.000Z",
+          source: "whois",
+          changes: [{ campo: "owner", antes: "<b>A</b>", depois: "B & Cia" }],
+        },
+      ],
+    });
+    const { port, close } = await startApp(api);
+    try {
+      const { body } = await get(port, "/domains/watch-1");
+      assert.match(body, /Titular:<\/strong> &lt;b&gt;A&lt;\/b&gt; → B &amp; Cia/);
+      assert.doesNotMatch(body, /<b>A<\/b>/);
+    } finally {
+      await close();
+    }
+  });
+
+  it("GET /domains/:id mostra a seção DNS: desligado, registros escapados e API indisponível", async () => {
+    let port = 0;
+    let close = async () => {};
+    ({ port, close } = await startApp(makeApi()));
+    try {
+      const { body } = await get(port, "/domains/watch-1");
+      assert.match(body, /data-testid="dns-disabled"/);
+      assert.match(body, /DOMAINHUNTER_DNS_MONITOR=true/);
+    } finally {
+      await close();
+    }
+    ({ port, close } = await startApp(
+      makeApi({
+        getDns: async () => ({
+          enabled: true,
+          intervalHours: 24,
+          current: { observedAt: "2026-08-11T12:00:00.000Z", records: { A: ["1.1.1.1"], TXT: ["<script>x</script>"] } },
+          history: [
+            {
+              observedAt: "2026-08-11T12:00:00.000Z",
+              changes: [{ tipo: "A", antes: [], depois: ["1.1.1.1"], adicionados: ["1.1.1.1"], removidos: [] }],
+            },
+          ],
+        }),
+      }),
+    ));
+    try {
+      const { body } = await get(port, "/domains/watch-1");
+      assert.match(body, /<code>1\.1\.1\.1<\/code>/);
+      assert.match(body, /&lt;script&gt;x&lt;\/script&gt;/);
+      assert.doesNotMatch(body, /<script>x<\/script>/);
+      assert.match(body, /data-testid="dns-change"/);
+      assert.match(body, /adicionados: 1\.1\.1\.1/);
+    } finally {
+      await close();
+    }
+    ({ port, close } = await startApp(makeApi({ getDns: async () => Promise.reject(new Error("boom")) })));
+    try {
+      const { status, body } = await get(port, "/domains/watch-1");
+      assert.equal(status, 200);
+      assert.match(body, /data-testid="dns-unavailable"/);
+    } finally {
+      await close();
+    }
+  });
+
+  it("GET /domains/:id mostra a seção Certificado SSL: desligado, dados escapados e API indisponível", async () => {
+    let port = 0;
+    let close = async () => {};
+    ({ port, close } = await startApp(makeApi()));
+    try {
+      const { body } = await get(port, "/domains/watch-1");
+      assert.match(body, /data-testid="ssl-disabled"/);
+      assert.match(body, /DOMAINHUNTER_SSL_MONITOR=true/);
+    } finally {
+      await close();
+    }
+    ({ port, close } = await startApp(
+      makeApi({
+        getSsl: async () => ({
+          enabled: true,
+          intervalHours: 24,
+          current: {
+            observedAt: "2026-08-11T12:00:00.000Z",
+            state: "invalid",
+            daysRemaining: 5,
+            certificate: {
+              fingerprint: "AA:BB",
+              issuer: "CN=<script>x</script>",
+              subject: "CN=exemplo.com.br",
+              sans: ["exemplo.com.br"],
+              validFrom: "2026-06-01T00:00:00.000Z",
+              validTo: "2026-08-16T00:00:00.000Z",
+              authorized: false,
+              authorizationError: "DEPTH_ZERO_SELF_SIGNED_CERT",
+            },
+          },
+          history: [],
+        }),
+      }),
+    ));
+    try {
+      const { body } = await get(port, "/domains/watch-1");
+      assert.match(body, /data-testid="ssl-details"/);
+      assert.match(body, /Não confiável/);
+      assert.match(body, /DEPTH_ZERO_SELF_SIGNED_CERT/);
+      assert.match(body, /faltam 5 dias/);
+      assert.match(body, /&lt;script&gt;x&lt;\/script&gt;/);
+      assert.doesNotMatch(body, /<script>x<\/script>/);
+    } finally {
+      await close();
+    }
+    ({ port, close } = await startApp(makeApi({ getSsl: async () => Promise.reject(new Error("boom")) })));
+    try {
+      const { status, body } = await get(port, "/domains/watch-1");
+      assert.equal(status, 200);
+      assert.match(body, /data-testid="ssl-unavailable"/);
+    } finally {
+      await close();
+    }
+  });
+
+  it("GET /domains/:id continua abrindo quando a API de alterações falha", async () => {
+    const api = makeApi({ getChanges: async () => Promise.reject(new Error("boom")) });
+    const { port, close } = await startApp(api);
+    try {
+      const { status, body } = await get(port, "/domains/watch-1");
+      assert.equal(status, 200);
+      assert.match(body, /Nenhuma alteração observada ainda/);
     } finally {
       await close();
     }
@@ -870,6 +1025,43 @@ describe("settings routes (RF-021, LEX-28)", () => {
   });
 });
 
+describe("settings digest route", () => {
+  it("POST /settings/digest pede o envio e redireciona com aviso", async () => {
+    let calls = 0;
+    const { port, close } = await startApp(makeApi({ requestDigestSend: async () => void (calls += 1) }));
+    try {
+      const { status, location } = await postForm(port, "/settings/digest");
+      assert.equal(status, 303);
+      assert.equal(calls, 1);
+      assert.match(location ?? "", /\/settings\?notice=digest-queued/);
+      const page = await get(port, "/settings?notice=digest-queued");
+      assert.match(page.body, /Resumo semanal na fila/);
+      assert.match(page.body, /digest-send/);
+    } finally {
+      await close();
+    }
+  });
+
+  it("mostra erro quando a API responde 409 (sem e-mail configurado)", async () => {
+    const api = makeApi({
+      requestDigestSend: async () => {
+        throw new ApiError(409, "sem e-mail", "email_not_configured");
+      },
+    });
+    const { port, close } = await startApp(api);
+    try {
+      const { status, location } = await postForm(port, "/settings/digest");
+      assert.equal(status, 303);
+      assert.match(location ?? "", /notice=digest-no-email/);
+      const page = await get(port, "/settings?notice=digest-no-email");
+      assert.match(page.body, /settings-error/);
+      assert.match(page.body, /DOMAINHUNTER_NOTIFICATION_EMAIL_TO/);
+    } finally {
+      await close();
+    }
+  });
+});
+
 describe("createWebServer", () => {
   it("starts and stops on a port", async () => {
     const api = makeApi();
@@ -1102,6 +1294,40 @@ describe("calendar export route", () => {
     try {
       const res = await fetch(`http://127.0.0.1:${port}/calendar.ics`);
       assert.equal(res.status, 502);
+    } finally {
+      await close();
+    }
+  });
+});
+
+describe("events.rss route", () => {
+  it("proxies the RSS feed and requires a session", async () => {
+    const { port, close } = await startApp(makeApi(), { authPassword: "s3" });
+    try {
+      const anon = await fetch(`http://127.0.0.1:${port}/events.rss`, { redirect: "manual" });
+      assert.equal(anon.status, 303);
+      const login = await fetch(`http://127.0.0.1:${port}/login`, {
+        method: "POST",
+        redirect: "manual",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: "password=s3",
+      });
+      const cookie = (login.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+      const res = await fetch(`http://127.0.0.1:${port}/events.rss?domain=watch-1`, { headers: { cookie } });
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get("content-type"), "application/rss+xml; charset=utf-8");
+      assert.match(await res.text(), /watch-1/);
+    } finally {
+      await close();
+    }
+  });
+
+  it("returns 502 when the API fails", async () => {
+    const { port, close } = await startApp(
+      makeApi({ async getEventsRss() { throw new Error("down"); } }),
+    );
+    try {
+      assert.equal((await fetch(`http://127.0.0.1:${port}/events.rss`)).status, 502);
     } finally {
       await close();
     }
