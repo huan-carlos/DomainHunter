@@ -211,7 +211,7 @@ export function renderDnsCard(dns: DnsDto | null | undefined): string {
   if (dns == null) {
     body = `<p class="muted" data-testid="dns-unavailable">Não foi possível carregar os dados de DNS agora.</p>`;
   } else if (!dns.enabled) {
-    body = `<p class="muted" data-testid="dns-disabled">O monitoramento de DNS está desligado. Para ligar, defina <code>DOMAINHUNTER_DNS_MONITOR=true</code> no serviço de automações (padrão: desligado).</p>`;
+    body = `<p class="muted" data-testid="dns-disabled">O monitoramento de DNS está desligado. Para ligar, use a seção Monitoramento em Configurações (<code>/settings</code>) ou defina <code>DOMAINHUNTER_DNS_MONITOR=true</code> (padrão: desligado).</p>`;
   } else if (dns.current == null) {
     body = `<p class="muted" data-testid="dns-empty">Aguardando a primeira consulta de DNS (a cada ${escapeHtml(String(dns.intervalHours))} h).</p>`;
   } else {
@@ -265,7 +265,7 @@ export function renderSslCard(ssl: SslDto | null | undefined): string {
   if (ssl == null) {
     body = `<p class="muted" data-testid="ssl-unavailable">Não foi possível carregar os dados do certificado agora.</p>`;
   } else if (!ssl.enabled) {
-    body = `<p class="muted" data-testid="ssl-disabled">O monitoramento de SSL está desligado. Para ligar, defina <code>DOMAINHUNTER_SSL_MONITOR=true</code> no serviço de automações (padrão: desligado).</p>`;
+    body = `<p class="muted" data-testid="ssl-disabled">O monitoramento de SSL está desligado. Para ligar, use a seção Monitoramento em Configurações (<code>/settings</code>) ou defina <code>DOMAINHUNTER_SSL_MONITOR=true</code> (padrão: desligado).</p>`;
   } else if (ssl.current == null) {
     body = `<p class="muted" data-testid="ssl-empty">Aguardando a primeira leitura do certificado (a cada ${escapeHtml(String(ssl.intervalHours))} h).</p>`;
   } else {

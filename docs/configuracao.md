@@ -2,6 +2,21 @@
 
 O arquivo [`.env.example`](../.env.example) lista as variáveis com comentários. O `pnpm` não carrega `.env`; exporte as variáveis no terminal ou use o Docker Compose.
 
+## Configurar pela tela
+
+Parte das opções pode ser editada em `/settings`, sem reiniciar: o valor salvo vale mais que a variável de ambiente, que vale mais que o padrão. Cada campo mostra a origem do valor ("definido aqui", "vindo do ambiente" ou "padrão") e o botão "Restaurar padrão do ambiente" remove a sobrescrita. Servidor e worker releem a configuração a cada requisição e a cada ciclo. As mesmas opções existem em `GET`/`PUT /app-settings`.
+
+| Opção | Tela | Ambiente |
+| --- | --- | --- |
+| Resumo semanal: dia e hora | sim | `DOMAINHUNTER_WEEKLY_DIGEST_DAY`, `_HOUR` |
+| E-mail: destinatário, servidor, porta, TLS, usuário, remetente | sim | `DOMAINHUNTER_NOTIFICATION_EMAIL_TO`, `DOMAINHUNTER_SMTP_HOST`, `_PORT`, `_SECURE`, `_USER`, `_FROM` |
+| Monitoramento de DNS (liga, intervalo, servidores) e de SSL (liga, intervalo) | sim | `DOMAINHUNTER_DNS_MONITOR`, `_INTERVAL_HOURS`, `DOMAINHUNTER_DNS_SERVERS`, `DOMAINHUNTER_SSL_MONITOR`, `_INTERVAL_HOURS` |
+| URL pública do painel (links do RSS) | sim | `DOMAINHUNTER_PUBLIC_URL` |
+| Senha do SMTP, tokens e webhooks (`DOMAINHUNTER_SMTP_PASS`, `NTFY_TOKEN`, `NTFY_PASSWORD`, `DISCORD_WEBHOOK_URL`, `TELEGRAM_BOT_TOKEN`, `APPRISE_*`) | não (a tela só mostra "configurado" ou "não configurado") | sim |
+| `DOMAINHUNTER_API_TOKEN`, `DOMAINHUNTER_PASSWORD`, `DOMAINHUNTER_DB_PATH`, `HOST`, `PORT`, `DOMAINHUNTER_TRUST_PROXY`, `DOMAINHUNTER_API_URL`, `DOMAINHUNTER_WORKER_ID`, `DOMAINHUNTER_POLL_MS`, `INITIAL_CHECK_MIN_INTERVAL_MS` | não | sim |
+
+As sobrescritas ficam na tabela `app_settings` do SQLite (migração 12), que nunca guarda segredos. Para ter o e-mail de teste e os alertas funcionando, a senha do SMTP precisa estar no ambiente do `server` e do `automations`; o Compose já repassa as variáveis dos canais aos dois. Sem nada salvo, o comportamento é o das variáveis de ambiente, como antes.
+
 ## Variáveis de ambiente
 
 ### Essenciais
