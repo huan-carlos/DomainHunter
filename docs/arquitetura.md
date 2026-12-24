@@ -36,6 +36,10 @@ Tecnologias: Node 24, TypeScript (execução com `--experimental-strip-types`), 
 4. A política de frequência calcula `next_check_at` pela fase (A a E).
 5. Para cada evento notificável, as preferências decidem os canais; o serviço de notificações cria registros deduplicados, reserva o envio e entrega com novas tentativas.
 
+## Configurações salvas na tela
+
+`resolveSetting(chave, db, env)` devolve `{ value, source }` com a precedência valor salvo (`db`), variável de ambiente (`env`) e padrão (`default`). O servidor e o worker montam, a cada requisição e a cada ciclo (sem cache), um ambiente efetivo (`effectiveEnv`) com os valores salvos sobrepostos às variáveis; os leitores de configuração já existentes (SMTP, resumo semanal, DNS, SSL, URL pública) continuam os mesmos. O worker reconstrói o serviço de notificações e o do resumo quando SMTP, destinatário ou agenda mudam. Segredos (senha SMTP, tokens, webhooks) ficam só no ambiente e não existem no registro de chaves.
+
 ## Banco de dados
 
 Migrações em `packages/domain-core/src/db/migrations.ts`, controladas por `PRAGMA user_version`:
@@ -53,6 +57,7 @@ Migrações em `packages/domain-core/src/db/migrations.ts`, controladas por `PRA
 | 9 | `weekly_digest` | `weekly_digests` (semana ISO já enviada, reserva, tentativas e espera) e `digest_requests` (pedidos de envio manual feitos pela API) |
 | 10 | `dns_snapshots` | Instantâneos de DNS por domínio (registros A, AAAA, MX, NS, TXT e CNAME normalizados em JSON; máximo de 50 por domínio) |
 | 11 | `ssl_snapshots` | Instantâneos do certificado SSL por domínio (fingerprint, emissor, assunto, SANs, validade, confiança; fingerprint nulo = sem certificado; máximo de 50 por domínio) |
+| 12 | `app_settings` | Sobrescritas de configuração feitas na tela (`key` primária, `value` em texto, `updated_at`). Só aceita as chaves do registro em `packages/domain-core/src/app-settings`, nenhuma delas secreta |
 
 As migrações rodam na abertura do banco e nunca são reescritas; mudanças novas entram como uma nova versão.
 

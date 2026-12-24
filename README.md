@@ -86,6 +86,8 @@ Sem `DOMAINHUNTER_PASSWORD`, o painel usa a senha padrão `domainhunter`; defina
 
 ## Configuração
 
+Resumo semanal, e-mail/SMTP (sem a senha), monitoramento de DNS e SSL e a URL pública também podem ser editados na tela `/settings`, sem reiniciar: valor salvo, depois variável de ambiente, depois padrão (veja [Configurar pela tela](docs/configuracao.md#configurar-pela-tela)). Senhas, tokens e webhooks continuam só no ambiente.
+
 O arquivo [`.env.example`](./.env.example) lista as variáveis disponíveis. Para usar uma variável na execução local com `pnpm dev`, exporte-a no terminal antes de iniciar os processos; o `pnpm` não carrega `.env` automaticamente.
 
 | Cenário | Variáveis necessárias |
@@ -207,6 +209,9 @@ O worker (`automations`) acessa apenas o banco e não usa a API, portanto não p
 | `GET /events.rss` | Feed RSS 2.0 (`application/rss+xml`) com os 50 eventos notificáveis mais recentes (os mesmos tipos das preferências; sem `CHECK_SUCCEEDED` e `NOTIFICATION_SENT`), título em português, `guid` estável (id do evento, `isPermaLink="false"`), `pubDate` RFC 822 e link para a página do domínio no painel (exige `DOMAINHUNTER_PUBLIC_URL`). `?domain=<id>` filtra um domínio. O painel serve o mesmo feed em `/events.rss` (exige login). Veja [Feed RSS e métricas](docs/api.md#feed-rss-e-métricas) |
 | `GET /metrics` | Métricas Prometheus (texto 0.0.4): domínios por estado, fase, prioridade e monitoramento, expirações em 7/30/90 dias, notificações por status, consultas pendentes, eventos por tipo (últimos 30 dias), certificados SSL por estado (`domainhunter_ssl_certificates`) e `domainhunter_build_info`. Escopo de leitura, com Bearer |
 | `GET /settings` | Consulta as configurações de notificação (e-mail, `expirationNoticeDays` como inteiro com a maior antecedência, para compatibilidade, e `expirationNoticeDaysList` com a lista completa, padrão `[90, 30, 7, 2]`) |
+| `GET /app-settings` | Lista as configurações editáveis pela tela, com valor, origem (`db`, `env` ou `default`), padrão e variável de ambiente correspondente, e quais segredos do ambiente estão definidos (`configured`, nunca o valor) |
+| `PUT /app-settings` | Escrita. `{ "settings": { "chave": valor \| null } }`; `null` volta ao ambiente; tudo ou nada, com `400` e mensagem por chave. Segredos são recusados |
+| `POST /app-settings/test-email` | Escrita. Envia um e-mail de teste: 202, 409 sem SMTP/destinatário, 502 se o envio falhar (mensagem sem segredos) |
 | `POST /digest/send` | Pede o envio imediato do resumo semanal para teste (escopo de escrita): 202 com `{ status: "queued", requestId }`, ou 409 se SMTP e `DOMAINHUNTER_NOTIFICATION_EMAIL_TO` não estão configurados. O worker entrega no próximo ciclo; pedidos pendentes são reaproveitados. O painel oferece o botão "Enviar resumo agora" em `/settings` |
 | `PUT /settings` | Atualiza e-mail e antecedências dos avisos de expiração: lista de 1 a 10 inteiros positivos, sem repetição, ordenada de forma decrescente; aceita `expirationNoticeDaysList` (lista) ou `expirationNoticeDays` (lista ou inteiro único, tratado como lista de um item); se ambos forem enviados, a lista vence |
 

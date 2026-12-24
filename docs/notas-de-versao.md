@@ -2,6 +2,10 @@
 
 O projeto ainda não usa versões numeradas. As entradas seguem os pull requests mesclados na `main`, da mais recente para a mais antiga.
 
+## Configurações na tela
+
+- Configurações editáveis em `/settings` (resumo semanal, e-mail/SMTP sem a senha, DNS e SSL, URL pública), salvas no SQLite (migração v12, tabela `app_settings`). Precedência: valor salvo, variável de ambiente, padrão. Servidor e worker releem a cada requisição e a cada ciclo, o que elimina a divergência de DNS/SSL entre os dois. Segredos continuam só no ambiente. Novas rotas `GET`/`PUT /app-settings` e `POST /app-settings/test-email`; `apps/server` passou a depender do pacote `@domainhunter/notifications` (para o e-mail de teste).
+
 ## Fase 2
 
 - Diff de WHOIS e RDAP: seção "Alterações observadas" na página do domínio e rota `GET /domains/:id/changes`, com instantâneos normalizados por consulta (migração v8, retenção de 50 por domínio).
