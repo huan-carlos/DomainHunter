@@ -8,6 +8,7 @@ import type {
   DomainWatchDto,
   RegisterDomainOutcome,
 } from "./api.ts";
+import { createLogger, type Logger } from "@domainhunter/domain-core";
 import { createDefaultWebApp, createWebApp, createWebServer } from "./index.ts";
 
 const FIXED_NOW = "2026-08-11T12:00:00.000Z";
@@ -213,7 +214,7 @@ function notificationDto(
 
 async function startApp(
   api: DomainApiClient,
-  extra: { authPassword?: string } = {},
+  extra: { authPassword?: string; logger?: Logger } = {},
 ): Promise<{ server: Server; port: number; close: () => Promise<void> }> {
   const app = createWebApp({ api, actionBase: "", ...extra });
   const server = createServer(app.handle);
@@ -379,6 +380,50 @@ describe("web app routes", () => {
       assert.match(body, /Não foi possível cadastrar o domínio/);
       assert.match(body, /register-error/);
       assert.match(body, /value="domainhunter\.com\.br"/);
+    } finally {
+      await close();
+    }
+  });
+
+  it("POST /domains logs the API failure with status and code (nothing is swallowed)", async () => {
+    const lines: Array<Record<string, unknown>> = [];
+    const logger = createLogger("web", {
+      format: "json",
+      write: (_level, line) => lines.push(JSON.parse(line)),
+    });
+    const api = makeApi({
+      registerDomain: async () => {
+        throw new ApiError(401, "Credenciais ausentes ou inválidas.", "unauthorized");
+      },
+    });
+    const { port, close } = await startApp(api, { logger });
+    try {
+      const { status } = await postForm(port, "/domains", { domain: "domainhunter.com.br" });
+      assert.equal(status, 502);
+      const failed = lines.find((line) => line.event === "domain.register.failed");
+      assert.ok(failed, "o cadastro que falha precisa deixar rastro no log");
+      assert.equal(failed.level, "error");
+      assert.equal(failed.domain, "domainhunter.com.br");
+      assert.equal(failed.apiStatus, 401);
+      assert.equal(failed.apiCode, "unauthorized");
+      assert.ok(lines.some((line) => line.event === "domain.register.requested"));
+    } finally {
+      await close();
+    }
+  });
+
+  it("POST /login logs failed and successful attempts without the password", async () => {
+    const lines: Array<Record<string, unknown>> = [];
+    const logger = createLogger("web", { format: "json", write: (_l, line) => lines.push(JSON.parse(line)) });
+    const { port, close } = await startApp(makeApi(), { authPassword: "correta", logger });
+    try {
+      await postForm(port, "/login", { password: "errada-123" });
+      await postForm(port, "/login", { password: "correta" });
+      assert.deepEqual(
+        lines.map((line) => line.event),
+        ["auth.login.failed", "auth.login.success"],
+      );
+      assert.doesNotMatch(JSON.stringify(lines), /errada-123|correta/);
     } finally {
       await close();
     }

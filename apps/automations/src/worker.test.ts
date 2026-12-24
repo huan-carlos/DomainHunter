@@ -10,6 +10,8 @@ import {
 } from "@domainhunter/domain-core";
 import { createNotificationService } from "@domainhunter/notifications";
 import { InMemoryEmailProvider } from "@domainhunter/notifications";
+import { createLogger } from "@domainhunter/domain-core";
+import type { NotificationService } from "@domainhunter/notifications";
 import { createWorker } from "./worker.ts";
 
 function insertWatch(db: ReturnType<typeof createInMemoryDatabase>, overrides: Partial<{ id: string; domain: string; status: string; priority: string }> = {}) {
@@ -655,5 +657,126 @@ describe("worker draining and INITIAL spacing (B3)", () => {
     await initialCheckHandler(db, undefined, { whois: async () => { throw new Error("offline"); } }, limiter)(job, "2026-08-11T12:00:00.000Z");
     assert.equal(waits, 1);
     assert.equal(wraps, 0, "custom providers are used as given");
+  });
+});
+
+const idleNotifications: NotificationService = {
+  processEvent: () => [],
+  processEvents: () => [],
+  dispatchPendingEmail: async () => ({ attempted: 0, sent: 0, failed: 0, errors: [] }),
+  dispatchPendingWebhooks: async () => ({ attempted: 0, sent: 0, failed: 0, errors: [] }),
+};
+
+function captureLogger() {
+  const lines: Array<Record<string, unknown>> = [];
+  const logger = createLogger("automations", {
+    format: "json",
+    level: "debug",
+    write: (_level, line) => lines.push(JSON.parse(line)),
+  });
+  return { logger, lines };
+}
+
+describe("worker logging", () => {
+  it("logs job start, success and failure with retry information", async () => {
+    const db = createInMemoryDatabase();
+    migrate(db);
+    const { domain } = insertWatch(db);
+    const watchId = new SqliteDomainWatchRepository(db).findByDomain(domain)!.id;
+    const jobs = new SqliteScheduledJobRepository(db);
+    const { logger, lines } = captureLogger();
+    // `stop()` encerra o loop do tick após o job em andamento: um job por execução.
+    const runOnce = async (kind: "INITIAL" | "RELEASE_SCAN") => {
+      const job = jobs.create({ domainWatchId: watchId, kind, runAt: "2026-08-11T11:00:00.000Z" });
+      const worker = createWorker(
+        { databasePath: ":memory:", pollIntervalMs: 1_000_000, workerId: "w-log" },
+        {
+          jobs,
+          notifications: idleNotifications,
+          logger,
+          clock: () => "2026-08-11T12:00:00.000Z",
+          handlers: {
+            INITIAL: async () => {},
+            RELEASE_SCAN: async () => {
+              throw new Error("rdap indisponível");
+            },
+          },
+        },
+      );
+      worker.start();
+      await worker.stop();
+      return job;
+    };
+    const ok = await runOnce("INITIAL");
+    const bad = await runOnce("RELEASE_SCAN");
+
+    assert.ok(lines.some((line) => line.event === "job.started"));
+    const succeeded = lines.find((line) => line.event === "job.succeeded");
+    assert.equal(succeeded?.jobId, ok.id);
+    assert.equal(succeeded?.kind, "INITIAL");
+    const failed = lines.find((line) => line.event === "job.failed_will_retry");
+    assert.ok(failed, "falha com tentativas restantes sai como warn com nextRetryAt");
+    assert.equal(failed.jobId, bad.id);
+    assert.equal(failed.level, "warn");
+    assert.equal(failed.error, "rdap indisponível");
+    assert.equal(typeof failed.nextRetryAt, "string");
+  });
+
+  it("logs a tick that throws instead of leaving an unhandled rejection", async () => {
+    const db = createInMemoryDatabase();
+    migrate(db);
+    const { logger, lines } = captureLogger();
+    const rejections: unknown[] = [];
+    const onRejection = (reason: unknown) => rejections.push(reason);
+    process.on("unhandledRejection", onRejection);
+    try {
+      const worker = createWorker(
+        { databasePath: ":memory:", pollIntervalMs: 1_000_000, workerId: "w-tick" },
+        {
+          jobs: new SqliteScheduledJobRepository(db),
+          logger,
+          notifications: {
+            ...idleNotifications,
+            dispatchPendingEmail: async () => {
+              throw new Error("smtp caiu");
+            },
+          },
+        },
+      );
+      worker.start();
+      await worker.stop();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    } finally {
+      process.off("unhandledRejection", onRejection);
+    }
+    assert.deepEqual(rejections, []);
+    const entry = lines.find((line) => line.event === "worker.tick_failed");
+    assert.ok(entry);
+    assert.equal(entry.error, "smtp caiu");
+  });
+
+  it("logs notification dispatch results only when something was attempted", async () => {
+    const db = createInMemoryDatabase();
+    migrate(db);
+    const { logger, lines } = captureLogger();
+    const worker = createWorker(
+      { databasePath: ":memory:", pollIntervalMs: 1_000_000, workerId: "w-dispatch" },
+      {
+        jobs: new SqliteScheduledJobRepository(db),
+        logger,
+        notifications: {
+          ...idleNotifications,
+          dispatchPendingEmail: async () => ({ attempted: 2, sent: 1, failed: 1, errors: ["550 rejeitado"] }),
+        },
+      },
+    );
+    worker.start();
+    await worker.stop();
+    const dispatches = lines.filter((line) => line.event === "notification.dispatch");
+    assert.equal(dispatches.length, 1);
+    assert.equal(dispatches[0]?.channel, "email");
+    assert.equal(dispatches[0]?.failed, 1);
+    assert.equal(dispatches[0]?.level, "warn");
+    assert.match(String(dispatches[0]?.errors), /550 rejeitado/);
   });
 });

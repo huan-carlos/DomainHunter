@@ -18,6 +18,8 @@
  */
 import {
   createInitialCheckService,
+  noopLogger,
+  type Logger,
   type DomainEvent,
   type DomainEventRepository,
   type DomainWatch,
@@ -57,6 +59,8 @@ export interface RegistrationDeps {
   settings?: Pick<NotificationSettingsRepository, "get">;
   /** Tag store: applies `options.tags` (and clears stale tags on reactivation). */
   tags?: Pick<TagRepository, "setTags">;
+  /** Registra cadastros, reativações e o resultado da checagem inicial. */
+  logger?: Logger;
 }
 
 export type SourceStatus = "ok" | "error" | "skipped";
@@ -107,10 +111,12 @@ export async function registerDomain(
   options: RegisterOptions = {},
 ): Promise<RegisterResult> {
   const clock = deps.clock ?? (() => new Date().toISOString());
+  const logger = deps.logger ?? noopLogger;
   const domain = normalizeDomain(domainInput);
 
   const existing = deps.watches.findByDomain(domain);
   if (existing) {
+    logger.debug("domain.register.already_watching", { domain, watchId: existing.id });
     return { kind: "already_watching", watch: existing };
   }
 
@@ -155,6 +161,14 @@ export async function registerDomain(
     kind: "INITIAL",
     runAt: createdAt,
   });
+  logger.info(removed != null ? "domain.reactivated" : "domain.registered", {
+    domain,
+    watchId: watch.id,
+    jobId: job.id,
+    priority: options.priority ?? "LOW",
+    tags: options.tags?.length ?? 0,
+    initialCheck: options.deferInitialCheck === true ? "deferred" : "inline",
+  });
 
   if (options.deferInitialCheck === true) {
     return {
@@ -179,7 +193,9 @@ export async function registerDomain(
       ? { approachingWindowMs: deps.approachingWindowMs }
       : {}),
     ...(deps.settings != null ? { settings: deps.settings } : {}),
+    logger,
   });
+  const checkStartedAt = performance.now();
   const outcome = await checkService.run({
     watchId: watch.id,
     providers: {
@@ -189,6 +205,15 @@ export async function registerDomain(
     },
   });
 
+
+  logger[outcome.technicalFailure ? "warn" : "info"]("domain.register.initial_check", {
+    domain,
+    watchId: watch.id,
+    durationMs: Math.round(performance.now() - checkStartedAt),
+    whois: outcome.sources.whois,
+    rdap: outcome.sources.rdap,
+    isavail: outcome.sources.isavail,
+  });
 
   if (!outcome.watch) {
     // The watch cannot have vanished mid-flight; treat as registration

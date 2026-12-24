@@ -7,7 +7,7 @@
  * `INITIAL` jobs are left for the worker. One bad item never prevents the
  * others.
  */
-import type { WatchPriority } from "@domainhunter/domain-core";
+import { errorStack, noopLogger, type Logger, type WatchPriority } from "@domainhunter/domain-core";
 import { BrDomainError, normalizeBrDomain } from "../domain/br-domain.ts";
 import type { RegisterOptions, RegisterResult } from "./registration.ts";
 
@@ -39,6 +39,7 @@ export interface BatchDeps {
   register: (domain: string, options: RegisterOptions) => Promise<RegisterResult>;
   /** Max simultaneous registrations (initial checks). Defaults to 1. */
   concurrency?: number;
+  logger?: Logger;
 }
 
 export async function registerBatch(
@@ -96,7 +97,9 @@ export async function registerBatch(
             ? { domain, status: "created", id: outcome.watch.id, ...base }
             : { domain, status: "duplicate", id: outcome.watch.id, ...base };
       } catch (error) {
-        if (!(error instanceof BrDomainError)) console.error(`batch: unexpected error registering ${domain}`, error);
+        if (!(error instanceof BrDomainError)) {
+          (deps.logger ?? noopLogger).error("batch.item_failed", { domain, error, stack: errorStack(error) });
+        }
         results[index] = {
           domain,
           status: "invalid",

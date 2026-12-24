@@ -1,7 +1,10 @@
 import {
   createDatabase,
   createInitialCheckService,
+  errorStack,
   migrate,
+  noopLogger,
+  type Logger,
   SqliteDomainEventRepository,
   SqliteDomainWatchRepository,
   SqliteNotificationPreferenceRepository,
@@ -65,6 +68,8 @@ export interface WorkerDeps {
   notifications?: NotificationService;
   /** Email delivery batch size per tick (LEX-27). */
   dispatchEmailLimit?: number;
+  /** Logger estruturado (padrão: silencioso). */
+  logger?: Logger;
 }
 
 /**
@@ -117,6 +122,7 @@ export function initialCheckHandler(
   notifications?: NotificationService,
   providers?: InitialCheckProviders,
   limiter?: InitialCheckLimiter,
+  logger: Logger = noopLogger,
 ): JobHandler {
   const whois = createWhoisClientV1();
   const rdap = createRdapClientV1();
@@ -125,7 +131,7 @@ export function initialCheckHandler(
     const watches = new SqliteDomainWatchRepository(db);
     const events = new SqliteDomainEventRepository(db);
     const settings = new SqliteNotificationSettingsRepository(db);
-    const check = createInitialCheckService({ watches, events, settings });
+    const check = createInitialCheckService({ watches, events, settings, logger });
     // Batch/import enqueue many INITIAL jobs: space the provider queries and
     // back off on RATE_LIMIT (the failed job is retried later by the queue).
     if (limiter) await limiter.wait();
@@ -162,6 +168,7 @@ export function initialCheckHandler(
  * FAILED with `lastError`; domain state is preserved (RN07).
  */
 export function createWorker(options: WorkerOptions, deps: WorkerDeps = {}): Worker {
+  const logger = deps.logger ?? noopLogger;
   const db = createDatabase(options.databasePath);
   migrate(db);
   const jobs = deps.jobs ?? new SqliteScheduledJobRepository(db);
@@ -176,6 +183,7 @@ export function createWorker(options: WorkerOptions, deps: WorkerDeps = {}): Wor
       createInitialCheckLimiter({
         minIntervalMs: options.initialCheckMinIntervalMs ?? minIntervalFromEnv(process.env),
       }),
+      logger,
     ),
     RELEASE_SCAN: releaseScanHandler(db, notifications),
     ...deps.handlers,
@@ -192,7 +200,10 @@ export function createWorker(options: WorkerOptions, deps: WorkerDeps = {}): Wor
   function runTick(): void {
     if (tickRunning) return;
     tickRunning = true;
-    const promise = tick();
+    // Um tick que lança não pode virar rejeição não tratada (derrubaria o processo).
+    const promise = tick().catch((error: unknown) => {
+      logger.error("worker.tick_failed", { error, stack: errorStack(error) });
+    });
     inFlightTicks.add(promise);
     void promise.finally(() => {
       tickRunning = false;
@@ -206,9 +217,19 @@ export function createWorker(options: WorkerOptions, deps: WorkerDeps = {}): Wor
       jobs.update(job.id, { status: "SUCCEEDED", finishedAt: now });
       return;
     }
+    const jobFields = {
+      jobId: job.id,
+      kind: job.kind,
+      watchId: job.domainWatchId,
+      attempt: job.attempts,
+      maxAttempts: job.maxAttempts,
+    };
+    const startedAt = performance.now();
+    logger.info("job.started", jobFields);
     try {
       await handler(job, now);
       jobs.update(job.id, { status: "SUCCEEDED", finishedAt: now });
+      logger.info("job.succeeded", { ...jobFields, durationMs: Math.round(performance.now() - startedAt) });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const failed: Partial<ScheduledJob> = {
@@ -222,7 +243,27 @@ export function createWorker(options: WorkerOptions, deps: WorkerDeps = {}): Wor
         failed.nextRetryAt = new Date(new Date(now).getTime() + backoffMs).toISOString();
       }
       jobs.update(job.id, failed);
+      logger[failed.status === "PENDING" ? "warn" : "error"](
+        failed.status === "PENDING" ? "job.failed_will_retry" : "job.failed",
+        {
+          ...jobFields,
+          durationMs: Math.round(performance.now() - startedAt),
+          ...(failed.nextRetryAt != null ? { nextRetryAt: failed.nextRetryAt } : {}),
+          error,
+        },
+      );
     }
+  }
+
+  function logDispatch(channelGroup: string, summary: { attempted: number; sent: number; failed: number; errors: string[] }): void {
+    if (summary.attempted === 0) return;
+    logger[summary.failed > 0 ? "warn" : "info"]("notification.dispatch", {
+      channel: channelGroup,
+      attempted: summary.attempted,
+      sent: summary.sent,
+      failed: summary.failed,
+      ...(summary.errors.length > 0 ? { errors: summary.errors.slice(0, 5).join(" | ") } : {}),
+    });
   }
 
   async function tick(): Promise<void> {
@@ -240,10 +281,10 @@ export function createWorker(options: WorkerOptions, deps: WorkerDeps = {}): Wor
     // Email delivery is a dedicated queue independent of the monitoring
     // job queue (LEX-27, plan §9): a delivery failure never blocks
     // monitoring and vice-versa.
-    await notifications.dispatchPendingEmail(dispatchEmailLimit);
+    logDispatch("email", await notifications.dispatchPendingEmail(dispatchEmailLimit));
     // Webhook channels (ntfy, Discord, Telegram, Apprise) have their own
     // per-channel retry; a failing channel never affects the others.
-    await notifications.dispatchPendingWebhooks(dispatchEmailLimit);
+    logDispatch("webhook", await notifications.dispatchPendingWebhooks(dispatchEmailLimit));
   }
 
   return {
