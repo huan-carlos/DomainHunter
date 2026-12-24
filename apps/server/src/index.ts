@@ -1,7 +1,12 @@
 import { createServer, type Server } from "node:http";
 import {
   activeChannelsFromEnv,
+  attachAccessLog,
   createDatabase,
+  createEnvLogger,
+  errorStack,
+  noopLogger,
+  type Logger,
   defaultDatabasePath,
   migrate,
   SqliteApiTokenRepository,
@@ -32,14 +37,18 @@ export interface LexServerOptions {
   host?: string;
   /** The application handler to serve (built via `createDefaultApp`). */
   app: DomainApp;
+  /** Recebe o access log (uma linha por requisição). Padrão: silencioso. */
+  logger?: Logger;
 }
 
 export function createLexServer({
   port,
   host = "127.0.0.1",
   app,
+  logger = noopLogger,
 }: LexServerOptions): Server {
   return createServer((req, res) => {
+    attachAccessLog(logger, req, res);
     void app.handle(req, res);
   }).listen(port, host);
 }
@@ -59,6 +68,8 @@ export function createDefaultApp(options?: {
   auth?: AuthConfig;
   /** Receives auth warnings (never a token). Defaults to `console.warn`. */
   log?: (message: string) => void;
+  /** Logger estruturado repassado ao app, à autenticação e aos serviços. */
+  logger?: Logger;
 }): DomainApp {
   // Resolve auth before opening the database: refuse to start unauthenticated.
   const auth = options?.auth ?? resolveAuthConfig(process.env, options?.log);
@@ -85,12 +96,14 @@ export function createDefaultApp(options?: {
       isavail: createIsavailClientV1(),
     },
     ...(options?.clock != null ? { clock: options.clock } : {}),
+    ...(options?.logger != null ? { logger: options.logger } : {}),
   });
   return createAuthenticatedApp(app, {
     config: auth,
     tokens: new SqliteApiTokenRepository(db),
     ...(options?.clock != null ? { clock: options.clock } : {}),
     ...(options?.log != null ? { log: options.log } : {}),
+    ...(options?.logger != null ? { logger: options.logger } : {}),
     trustProxy: process.env.DOMAINHUNTER_TRUST_PROXY === "true",
   });
 }
@@ -98,16 +111,23 @@ export function createDefaultApp(options?: {
 if (import.meta.main) {
   const port = Number(process.env.PORT ?? 3000);
   const host = process.env.HOST ?? "127.0.0.1";
+  const logger = createEnvLogger("server");
   let app: DomainApp;
   try {
-    app = createDefaultApp();
+    app = createDefaultApp({ logger, log: (message) => logger.warn("auth.config", { message }) });
   } catch (error) {
-    console.error(`domainhunter-server: ${error instanceof Error ? error.message : "falha ao iniciar"}`);
+    logger.error("server.start.failed", { error, stack: errorStack(error) });
     process.exit(1);
   }
-  const server = createLexServer({ port, host, app });
-  console.log(`domainhunter-server listening on http://${host}:${port}`);
+  const server = createLexServer({ port, host, app, logger });
+  logger.info("server.listening", {
+    host,
+    port,
+    logLevel: process.env.DOMAINHUNTER_LOG_LEVEL ?? "info",
+  });
+  process.on("unhandledRejection", (reason) => logger.error("process.unhandled_rejection", { error: reason, stack: errorStack(reason) }));
   const shutdown = (): void => {
+    logger.info("server.stopping");
     server.close(() => process.exit(0));
   };
   process.on("SIGINT", shutdown);

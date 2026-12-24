@@ -24,6 +24,13 @@ x-notification-env: &notification-env
   APPRISE_KEY: ${APPRISE_KEY:-}
   APPRISE_TAG: ${APPRISE_TAG:-}
 
+# Rotação dos logs do container, para o disco não encher.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
 services:
   server:
     container_name: domainhunter-server
@@ -37,10 +44,14 @@ services:
       DOMAINHUNTER_DB_PATH: /data/domainhunter.sqlite
       # Sem valor padrão: o Compose recusa iniciar sem o token (openssl rand -base64 48).
       DOMAINHUNTER_API_TOKEN: ${DOMAINHUNTER_API_TOKEN:?defina DOMAINHUNTER_API_TOKEN}
+      # Logs: nível (debug|info|warn|error|silent) e formato (text|json); veja `docker logs`.
+      DOMAINHUNTER_LOG_LEVEL: ${DOMAINHUNTER_LOG_LEVEL:-info}
+      DOMAINHUNTER_LOG_FORMAT: ${DOMAINHUNTER_LOG_FORMAT:-text}
       <<: *notification-env
     volumes:
       - domainhunter-data:/data
     restart: unless-stopped
+    logging: *logging
     healthcheck:
       test:
         - CMD
@@ -65,12 +76,16 @@ services:
       DOMAINHUNTER_API_TOKEN: ${DOMAINHUNTER_API_TOKEN:?defina DOMAINHUNTER_API_TOKEN}
       DOMAINHUNTER_PASSWORD: ${DOMAINHUNTER_PASSWORD:?set DOMAINHUNTER_PASSWORD in .env}
       REGISTRO_BR_URL: ${REGISTRO_BR_URL:-https://registro.br/dominio/}
+      # Logs: nível (debug|info|warn|error|silent) e formato (text|json); veja `docker logs`.
+      DOMAINHUNTER_LOG_LEVEL: ${DOMAINHUNTER_LOG_LEVEL:-info}
+      DOMAINHUNTER_LOG_FORMAT: ${DOMAINHUNTER_LOG_FORMAT:-text}
     ports:
       - "127.0.0.1:${WEB_PORT:-6645}:8080"
     depends_on:
       server:
         condition: service_healthy
     restart: unless-stopped
+    logging: *logging
 
   automations:
     container_name: domainhunter-automations
@@ -83,6 +98,9 @@ services:
       DOMAINHUNTER_POLL_MS: ${DOMAINHUNTER_POLL_MS:-5000}
       DOMAINHUNTER_WORKER_ID: ${DOMAINHUNTER_WORKER_ID:-automations-1}
       INITIAL_CHECK_MIN_INTERVAL_MS: ${INITIAL_CHECK_MIN_INTERVAL_MS:-500}
+      # Logs: nível (debug|info|warn|error|silent) e formato (text|json); veja `docker logs`.
+      DOMAINHUNTER_LOG_LEVEL: ${DOMAINHUNTER_LOG_LEVEL:-info}
+      DOMAINHUNTER_LOG_FORMAT: ${DOMAINHUNTER_LOG_FORMAT:-text}
       <<: *notification-env
     volumes:
       - domainhunter-data:/data
@@ -90,6 +108,7 @@ services:
       server:
         condition: service_healthy
     restart: unless-stopped
+    logging: *logging
 
 volumes:
   domainhunter-data:

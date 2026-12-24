@@ -29,6 +29,9 @@
  */
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
+  errorStack,
+  noopLogger,
+  type Logger,
   type DomainEvent,
   type DomainEventRepository,
   type DomainWatch,
@@ -94,6 +97,8 @@ export interface DomainAppDeps {
   };
   /** Clock for timestamps (defaults to now, ISO-8601 UTC). */
   clock?: () => string;
+  /** Logger estruturado (padrão: silencioso). */
+  logger?: Logger;
   /** Phase→frequency overrides (RNF-021). */
   frequencies?: Partial<Record<MonitoringPhase, PhaseFrequency>>;
   /** Pre-expiration window for phase B derivation (defaults to 45 days). */
@@ -255,6 +260,7 @@ function parsePreferenceList(body: unknown): PreferenceInput[] {
 }
 
 export function createDomainApp(deps: DomainAppDeps): DomainApp {
+  const logger = deps.logger ?? noopLogger;
   /**
    * Full event x active-channel matrix. `inherited` is true when the value
    * comes from the level above (domain view: the global set or the default;
@@ -515,15 +521,18 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
     } catch (error) {
       const code = (error as { code?: string }).code;
       if (code === "BODY_TOO_LARGE") {
+        logger.warn("domain.register.rejected", { reason: "body_too_large" });
         sendJson(res, 413, { error: "body_too_large" });
         return;
       }
+      logger.warn("domain.register.rejected", { reason: "invalid_json" });
       sendJson(res, 400, { error: "invalid_json" });
       return;
     }
 
     const domain = (body as { domain?: unknown } | undefined)?.domain;
     if (typeof domain !== "string" || domain.trim().length === 0) {
+      logger.warn("domain.register.rejected", { reason: "domain_required" });
       sendJson(res, 400, { error: "invalid_domain", message: "domain is required" });
       return;
     }
@@ -542,9 +551,11 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
           : {}),
         ...(deps.settings != null ? { settings: deps.settings } : {}),
         ...(deps.tags != null ? { tags: deps.tags } : {}),
+        logger,
       });
     } catch (error) {
       if (error instanceof BrDomainError) {
+        logger.warn("domain.register.rejected", { input: error.input, code: error.code, reason: error.message });
         sendJson(res, 400, {
           error: "invalid_domain",
           code: error.code,
@@ -557,6 +568,7 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
     }
 
     if (result.kind === "already_watching") {
+      logger.info("domain.register.duplicate", { domain: result.watch.domain, watchId: result.watch.id });
       sendJson(res, 409, {
         error: "domain_already_watched",
         domain: result.watch.domain,
@@ -577,7 +589,8 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
    * own spacing/retry, so the request never waits for provider queries.
    */
   async function runBatch(items: BatchItemInput[]): Promise<unknown[]> {
-    return registerBatch(items, {
+    const results = await registerBatch(items, {
+      logger,
       register: (domain: string, options: RegisterOptions) =>
         registerDomain(
           domain,
@@ -593,10 +606,18 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
               : {}),
             ...(deps.settings != null ? { settings: deps.settings } : {}),
             ...(deps.tags != null ? { tags: deps.tags } : {}),
+            logger,
           },
           { ...options, deferInitialCheck: true },
         ),
     });
+    const counts: Record<string, number> = {};
+    for (const result of results) {
+      const status = String((result as { status?: unknown }).status);
+      counts[status] = (counts[status] ?? 0) + 1;
+    }
+    logger.info("domain.batch.done", { total: results.length, ...counts });
+    return results;
   }
 
   async function handlePostBatch(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -605,9 +626,11 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
       body = await readJsonBody(req);
     } catch (error) {
       if ((error as { code?: string }).code === "BODY_TOO_LARGE") {
+        logger.warn("domain.batch.rejected", { reason: "body_too_large" });
         sendJson(res, 413, { error: "body_too_large" });
         return;
       }
+      logger.warn("domain.batch.rejected", { reason: "invalid_json" });
       sendJson(res, 400, { error: "invalid_json" });
       return;
     }
@@ -649,9 +672,11 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
         contentType === "text/csv" ? parseImportCsv(raw) : parseImportJson(JSON.parse(raw) as unknown);
     } catch (error) {
       if (error instanceof ImportFormatError) {
+        logger.warn("domain.import.rejected", { reason: "invalid_import", detail: error.message });
         sendJson(res, 400, { error: "invalid_import", message: error.message });
         return;
       }
+      logger.warn("domain.import.rejected", { reason: "invalid_json" });
       sendJson(res, 400, { error: "invalid_json" });
       return;
     }
@@ -757,6 +782,7 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
       kind: "INITIAL",
       runAt: now,
     });
+    logger.info("domain.check.queued", { domain: watch.domain, watchId: id, jobId: job.id });
     sendJson(res, 202, {
       status: "queued",
       job: { id: job.id, kind: job.kind, runAt: job.runAt },
@@ -826,6 +852,12 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
       return;
     }
     if (tags != null) deps.tags!.setTags(id, tags);
+    logger.info("domain.updated", {
+      domain: updated.domain,
+      watchId: id,
+      changed: [hasState && "monitoringState", hasTags && "tags", hasNotes && "notes"].filter(Boolean).join(","),
+      ...(hasState ? { monitoringState: fields.monitoringState as string } : {}),
+    });
     sendJson(res, 200, serializeWatchWithTags(updated));
   }
 
@@ -837,6 +869,7 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
       return;
     }
     deps.watches.delete(id);
+    logger.info("domain.removed", { domain: watch.domain, watchId: id });
     res.writeHead(204, { "connection": "close" });
     res.end();
   }
@@ -1010,7 +1043,12 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
         sendJson(res, 404, { error: "not_found", path });
       } catch (error) {
         // Never echo driver/SQL messages to the client; log them instead.
-        console.error("unexpected error handling request", error);
+        logger.error("http.unexpected_error", {
+          method: req.method ?? "GET",
+          path: (req.url ?? "/").split("?")[0],
+          error,
+          stack: errorStack(error),
+        });
         sendJson(res, 500, { error: "internal_error", message: "Erro interno. Tente novamente." });
       }
     },

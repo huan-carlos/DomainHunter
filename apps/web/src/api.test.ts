@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createLogger } from "@domainhunter/domain-core";
 import { ApiError, createApiClient } from "./api.ts";
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -384,4 +385,48 @@ test("token management client maps the API payloads", async () => {
   assert.equal((await client.listApiTokens())[0]?.prefix, "dh_x");
   assert.equal((await client.createApiToken({ name: "ci", scope: "write", expiresInDays: 7 })).token, "dh_secret");
   await client.revokeApiToken("a/b");
+});
+
+test("falha de rede é logada com a causa real e sem o token da API", async () => {
+  const lines: Array<Record<string, unknown>> = [];
+  const logger = createLogger("web", { format: "json", write: (_l, line) => lines.push(JSON.parse(line)) });
+  const cause = Object.assign(new Error("getaddrinfo ENOTFOUND server"), { code: "ENOTFOUND" });
+  const client = createApiClient({
+    baseUrl: "http://server:3000",
+    apiToken: "token-super-secreto",
+    logger,
+    fetchImpl: async () => {
+      throw new TypeError("fetch failed", { cause });
+    },
+  });
+  await assert.rejects(client.registerDomain("exemplo.com.br"), (error: unknown) => {
+    assert.ok(error instanceof ApiError);
+    assert.equal(error.code, "network_error");
+    return true;
+  });
+  const entry = lines.find((line) => line.event === "api.request.network_error");
+  assert.ok(entry);
+  assert.equal(entry.method, "POST");
+  assert.equal(entry.path, "/domains");
+  assert.equal(entry.causeCode, "ENOTFOUND");
+  assert.equal(entry.cause, "getaddrinfo ENOTFOUND server");
+  assert.doesNotMatch(JSON.stringify(lines), /token-super-secreto/);
+});
+
+test("resposta 4xx/5xx da API é logada como warn/error com o status", async () => {
+  const lines: Array<Record<string, unknown>> = [];
+  const logger = createLogger("web", { format: "json", write: (_l, line) => lines.push(JSON.parse(line)) });
+  let status = 401;
+  const client = createApiClient({
+    baseUrl: "http://api.test",
+    logger,
+    fetchImpl: async () => jsonResponse({ error: "x", message: "m" }, status),
+  });
+  await assert.rejects(client.getStats());
+  status = 500;
+  await assert.rejects(client.getStats());
+  assert.deepEqual(lines.map((l) => [l.level, l.event, l.status]), [
+    ["warn", "api.request.rejected", 401],
+    ["error", "api.request.failed", 500],
+  ]);
 });

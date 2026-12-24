@@ -42,3 +42,6 @@ export { now, toJson, fromJson } from "./db/helpers.ts";
 export { uuidv7 } from "./uuid.ts";
 export * from "./notification-preferences/preferences.ts";
 export * from "./notification-preferences/preference-repository.ts";
+
+export * from "./logging/logger.ts";
+export * from "./logging/access-log.ts";
