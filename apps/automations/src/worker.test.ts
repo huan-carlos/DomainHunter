@@ -822,6 +822,83 @@ describe("monitoramento de DNS no worker", () => {
   });
 });
 
+describe("configurações salvas na tela no worker", () => {
+  async function withDbFile<T>(run: (path: string) => Promise<T>): Promise<T> {
+    const { mkdtempSync, rmSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const dir = mkdtempSync(join(tmpdir(), "dh-cfg-"));
+    try {
+      return await run(join(dir, "t.sqlite"));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  const base = { pollIntervalMs: 20, workerId: "w-cfg", initialCheckMinIntervalMs: 0 };
+  const clock = () => "2026-08-11T12:00:00.000Z";
+
+  function seed(path: string) {
+    const db = createDatabase(path);
+    migrate(db);
+    new SqliteDomainWatchRepository(db).create({
+      domain: "cfg.com.br",
+      userId: null,
+      status: "REGISTERED",
+      priority: "LOW",
+      nextCheckAt: "2026-08-11T12:00:00.000Z",
+    });
+    return db;
+  }
+
+  it("sem nada salvo, o ambiente vale (comportamento atual)", async () => {
+    await withDbFile(async (path) => {
+      const db = seed(path);
+      const mock = createMockDnsProvider();
+      const worker = createWorker(
+        { databasePath: path, ...base, pollIntervalMs: 1_000_000 },
+        { clock, dnsProvider: mock, env: { DOMAINHUNTER_DNS_MONITOR: "true" } },
+      );
+      worker.start();
+      await worker.stop();
+      assert.equal(mock.calls.length, 1);
+      db.close();
+    });
+  });
+
+  it("valor salvo desliga o DNS mesmo com o ambiente ligado", async () => {
+    await withDbFile(async (path) => {
+      const db = seed(path);
+      db.prepare("INSERT INTO app_settings (key, value, updated_at) VALUES ('dns_monitor', 'false', 'x')").run();
+      const mock = createMockDnsProvider();
+      const worker = createWorker(
+        { databasePath: path, ...base, pollIntervalMs: 1_000_000 },
+        { clock, dnsProvider: mock, env: { DOMAINHUNTER_DNS_MONITOR: "true" } },
+      );
+      worker.start();
+      await worker.stop();
+      assert.equal(mock.calls.length, 0);
+      db.close();
+    });
+  });
+
+  it("relê a configuração a cada ciclo: ligar pela tela vale sem reiniciar", async () => {
+    await withDbFile(async (path) => {
+      const db = seed(path);
+      const mock = createMockDnsProvider();
+      const worker = createWorker({ databasePath: path, ...base }, { clock, dnsProvider: mock, env: {} });
+      worker.start();
+      await wait(80);
+      assert.equal(mock.calls.length, 0);
+      db.prepare("INSERT INTO app_settings (key, value, updated_at) VALUES ('dns_monitor', 'true', 'x')").run();
+      for (let i = 0; i < 50 && mock.calls.length === 0; i += 1) await wait(20);
+      await worker.stop();
+      assert.equal(mock.calls.length, 1);
+      db.close();
+    });
+  });
+});
+
 describe("monitoramento de SSL no worker", () => {
   async function withDbFile<T>(run: (path: string) => Promise<T>): Promise<T> {
     const { mkdtempSync, rmSync } = await import("node:fs");

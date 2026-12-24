@@ -6,6 +6,7 @@ import {
   createInitialCheckService,
   dnsMonitorFromEnv,
   digestScheduleFromEnv,
+  effectiveEnv,
   migrate,
   scheduleDnsJobs,
   scheduleMonitorJobs,
@@ -96,6 +97,8 @@ export interface WorkerDeps {
   sslMonitor?: SslMonitorConfig;
   /** Provider SSL; cliente real (`node:tls`, porta 443) quando ausente. */
   sslProvider?: SslProvider;
+  /** Ambiente base (padrão `process.env`); valores salvos na tela se sobrepõem a ele a cada ciclo. */
+  env?: NodeJS.ProcessEnv;
 }
 
 /** Intervalo mínimo entre varreduras de agendamento de DNS. */
@@ -178,15 +181,20 @@ export function dnsCheckHandler(
  * Resumo semanal: agenda (`DOMAINHUNTER_WEEKLY_DIGEST_DAY`/`_HOUR`) e o mesmo
  * SMTP e destinatário dos alertas. Sem agenda válida só atende pedidos manuais.
  */
-function defaultDigestService(db: Database, clock: () => string): WeeklyDigestService {
-  const config = smtpConfigFromEnv(process.env);
-  const emailTo = process.env.DOMAINHUNTER_NOTIFICATION_EMAIL_TO?.trim();
+function defaultDigestService(
+  db: Database,
+  clock: () => string,
+  env: NodeJS.ProcessEnv,
+  warn: (message: string) => void,
+): WeeklyDigestService {
+  const config = smtpConfigFromEnv(env);
+  const emailTo = env.DOMAINHUNTER_NOTIFICATION_EMAIL_TO?.trim();
   return createWeeklyDigestService({
     repository: new SqliteWeeklyDigestRepository(db),
     collect: (nowIso) => collectWeeklyDigestData(db, nowIso),
     email: config != null ? new SmtpEmailProvider(config) : null,
     emailTo: emailTo != null && emailTo.length > 0 ? emailTo : null,
-    schedule: digestScheduleFromEnv(process.env, (message) => console.warn(message)),
+    schedule: digestScheduleFromEnv(env, warn),
     clock,
   });
 }
@@ -196,17 +204,21 @@ function defaultDigestService(db: Database, clock: () => string): WeeklyDigestSe
  * webhook channels from env (only those fully configured); falls back to
  * dashboard-only when nothing is configured.
  */
-function defaultNotificationService(db: Database, clock: () => string): NotificationService {
-  const config = smtpConfigFromEnv(process.env);
+function defaultNotificationService(
+  db: Database,
+  clock: () => string,
+  env: NodeJS.ProcessEnv,
+): NotificationService {
+  const config = smtpConfigFromEnv(env);
   const email = config != null ? new SmtpEmailProvider(config) : null;
-  const emailTo = process.env.DOMAINHUNTER_NOTIFICATION_EMAIL_TO;
+  const emailTo = env.DOMAINHUNTER_NOTIFICATION_EMAIL_TO;
   return createNotificationService({
     notifications: new SqliteNotificationRepository(db),
     events: new SqliteDomainEventRepository(db),
     watches: new SqliteDomainWatchRepository(db),
     email,
     preferences: new SqliteNotificationPreferenceRepository(db),
-    webhooks: webhookProvidersFromEnv(process.env),
+    webhooks: webhookProvidersFromEnv(env),
     ...(emailTo != null && emailTo.length > 0 ? { emailTo } : {}),
     clock,
   });
@@ -295,33 +307,99 @@ export function createWorker(options: WorkerOptions, deps: WorkerDeps = {}): Wor
   migrate(db);
   const jobs = deps.jobs ?? new SqliteScheduledJobRepository(db);
   const clock = deps.clock ?? (() => new Date().toISOString());
-  const notifications = deps.notifications ?? defaultNotificationService(db, clock);
+  const baseEnv = deps.env ?? process.env;
+  const warned = new Set<string>();
+  /** Avisos de configuração inválida saem uma vez, não a cada ciclo. */
+  const warnOnce = (message: string): void => {
+    if (warned.has(message)) return;
+    warned.add(message);
+    console.warn(message);
+  };
   const dispatchEmailLimit = deps.dispatchEmailLimit ?? 50;
-  const digest = deps.digest ?? defaultDigestService(db, clock);
   const limiter = createInitialCheckLimiter({
     minIntervalMs: options.initialCheckMinIntervalMs ?? minIntervalFromEnv(process.env),
   });
-  const dnsMonitor =
-    deps.dnsMonitor ?? dnsMonitorFromEnv(process.env, (message) => console.warn(message));
-  const dnsProvider =
-    deps.dnsProvider ??
-    createDnsClientV1(
-      (() => {
-        const servers = dnsServersFromEnv(process.env, (message) => console.warn(message));
-        return servers != null ? { servers } : {};
-      })(),
-    );
-  const dnsHandler = dnsCheckHandler(db, dnsProvider, notifications, limiter);
-  const sslMonitor =
-    deps.sslMonitor ?? sslMonitorFromEnv(process.env, (message) => console.warn(message));
-  const sslHandler = sslCheckHandler(db, deps.sslProvider ?? createSslClientV1(), notifications, limiter);
+
+  // Configuração relida a cada ciclo: valores salvos na tela > ambiente > padrão.
+  let dnsMonitor: DnsMonitorConfig = { enabled: false, intervalHours: 24 };
+  let sslMonitor: SslMonitorConfig = { enabled: false, intervalHours: 24 };
+  let notificationsImpl: NotificationService | null = deps.notifications ?? null;
+  let digest: WeeklyDigestService | null = deps.digest ?? null;
+  let dnsProvider: DnsProvider | null = deps.dnsProvider ?? null;
+  let dnsServersKey: string | null = null;
+  let notificationsKey: string | null = null;
+  let digestKey: string | null = null;
+
+  function refreshConfig(): void {
+    const env = effectiveEnv(db, baseEnv);
+    dnsMonitor = deps.dnsMonitor ?? dnsMonitorFromEnv(env, warnOnce);
+    sslMonitor = deps.sslMonitor ?? sslMonitorFromEnv(env, warnOnce);
+    if (deps.dnsProvider == null) {
+      const servers = dnsServersFromEnv(env, warnOnce);
+      const key = JSON.stringify(servers ?? null);
+      if (dnsProvider == null || key !== dnsServersKey) {
+        dnsServersKey = key;
+        dnsProvider = createDnsClientV1(servers != null ? { servers } : {});
+      }
+    }
+    const mailKey = JSON.stringify([
+      env.DOMAINHUNTER_SMTP_HOST,
+      env.DOMAINHUNTER_SMTP_PORT,
+      env.DOMAINHUNTER_SMTP_SECURE,
+      env.DOMAINHUNTER_SMTP_USER,
+      env.DOMAINHUNTER_SMTP_PASS,
+      env.DOMAINHUNTER_SMTP_FROM,
+      env.DOMAINHUNTER_NOTIFICATION_EMAIL_TO,
+    ]);
+    if (deps.notifications == null && (notificationsImpl == null || mailKey !== notificationsKey)) {
+      notificationsKey = mailKey;
+      notificationsImpl = defaultNotificationService(db, clock, env);
+    }
+    if (deps.digest == null) {
+      const key = JSON.stringify([
+        mailKey,
+        env.DOMAINHUNTER_WEEKLY_DIGEST_DAY,
+        env.DOMAINHUNTER_WEEKLY_DIGEST_HOUR,
+      ]);
+      if (digest == null || key !== digestKey) {
+        digestKey = key;
+        digest = defaultDigestService(db, clock, env, warnOnce);
+      }
+    }
+  }
+  refreshConfig();
+
+  /** Os handlers usam sempre a instância vigente (reconstruída quando o SMTP muda). */
+  const notifications: NotificationService = {
+    processEvent: (watch, event) => notificationsImpl!.processEvent(watch, event),
+    processEvents: (watch, events) => notificationsImpl!.processEvents(watch, events),
+    dispatchPendingEmail: (limit) => notificationsImpl!.dispatchPendingEmail(limit),
+    dispatchPendingWebhooks: (limit) => notificationsImpl!.dispatchPendingWebhooks(limit),
+  };
+  const dnsHandlerFor = new Map<DnsProvider, JobHandler>();
+  const dnsHandler: JobHandler = async (job, now) => {
+    // Desligado: jobs DNS que sobraram na fila são encerrados sem consultar.
+    if (!dnsMonitor.enabled) return;
+    const provider = dnsProvider!;
+    let handler = dnsHandlerFor.get(provider);
+    if (handler == null) {
+      dnsHandlerFor.clear();
+      handler = dnsCheckHandler(db, provider, notifications, limiter);
+      dnsHandlerFor.set(provider, handler);
+    }
+    await handler(job, now);
+  };
+  const sslCheck = sslCheckHandler(db, deps.sslProvider ?? createSslClientV1(), notifications, limiter);
+  // Idem para SSL (opt-in, desligado por padrão).
+  const sslHandler: JobHandler = async (job, now) => {
+    if (!sslMonitor.enabled) return;
+    await sslCheck(job, now);
+  };
   const handlers: Partial<Record<ScheduledJobKind, JobHandler>> = {
     INITIAL: initialCheckHandler(db, notifications, undefined, limiter),
     RELEASE_SCAN: releaseScanHandler(db, notifications),
-    // Desligado: jobs DNS que sobraram na fila são encerrados sem consultar.
-    DNS: dnsMonitor.enabled ? dnsHandler : async () => {},
-    // Idem para SSL (opt-in, desligado por padrão).
-    SSL: sslMonitor.enabled ? sslHandler : async () => {},
+    DNS: dnsHandler,
+    SSL: sslHandler,
     ...deps.handlers,
   };
   let lastDnsSchedule = 0;
@@ -373,6 +451,11 @@ export function createWorker(options: WorkerOptions, deps: WorkerDeps = {}): Wor
 
   async function tick(): Promise<void> {
     if (!running) return;
+    try {
+      refreshConfig();
+    } catch (error) {
+      console.warn(`configurações: ${error instanceof Error ? error.message : "falha ao reler"}`);
+    }
     const now = clock();
     // Drain the due jobs (bounded): a batch import queues many INITIAL jobs
     // and one job per poll interval would take minutes. The INITIAL handler
@@ -408,8 +491,8 @@ export function createWorker(options: WorkerOptions, deps: WorkerDeps = {}): Wor
     await notifications.dispatchPendingWebhooks(dispatchEmailLimit);
     // Resumo semanal: também independente; um erro aqui nunca para o ciclo.
     try {
-      await digest.runDue();
-      await digest.runManualRequests();
+      await digest!.runDue();
+      await digest!.runManualRequests();
     } catch (error) {
       console.warn(`resumo semanal: ${error instanceof Error ? error.message : "falha inesperada"}`);
     }
