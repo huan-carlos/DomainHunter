@@ -22,6 +22,7 @@
  *   POST /domains/:id/check  — manual immediate check (enqueue job, RF-027)
  *   PATCH /domains/:id       — pause/resume monitoring (RF-022), tags and notes
  *   DELETE /domains/:id      — stop/remove monitoring (RF-023)
+ *   POST /digest/send        — pede o envio imediato do resumo semanal (202; 409 sem e-mail)
  *   GET  /calendar.ics       — iCalendar export (optional ?domain=<id>)
  *   GET  /health             — healthcheck
  *
@@ -55,6 +56,7 @@ import {
   type DomainSnapshotRepository,
   observedChanges,
   type TagRepository,
+  type WeeklyDigestRepository,
   normalizeNotes,
   normalizeTags,
   TagValidationError,
@@ -90,6 +92,10 @@ export interface DomainAppDeps {
   snapshots?: DomainSnapshotRepository;
   /** Aggregated dashboard statistics (`GET /stats`). */
   stats?: StatsRepository;
+  /** Pedidos de envio do resumo semanal (`POST /digest/send`); o worker envia. */
+  digests?: WeeklyDigestRepository;
+  /** True quando SMTP e destinatário estão configurados (padrão: falso). */
+  digestEmailConfigured?: () => boolean;
   /** Release processes, used by the calendar export. */
   releaseProcesses?: ReleaseProcessRepository;
   providers: {
@@ -433,6 +439,23 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
       if (deps.notifications.delete(notification.id)) cleared += 1;
     }
     sendJson(res, 200, { cleared });
+  }
+
+  /** POST /digest/send: enfileira o envio imediato do resumo; o worker entrega. */
+  function handlePostDigestSend(res: ServerResponse): void {
+    if (!deps.digests) {
+      sendJson(res, 501, { error: "digest_unavailable" });
+      return;
+    }
+    if (!(deps.digestEmailConfigured?.() ?? false)) {
+      sendJson(res, 409, {
+        error: "email_not_configured",
+        message: "Configure o SMTP e DOMAINHUNTER_NOTIFICATION_EMAIL_TO para enviar o resumo.",
+      });
+      return;
+    }
+    const request = deps.digests.requestManual(deps.clock?.() ?? new Date().toISOString());
+    sendJson(res, 202, { status: "queued", requestId: request.id });
   }
 
   /** Read notification settings (RF-021): alert email + expiration lead time. */
@@ -1030,6 +1053,11 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
 
         if (method === "POST" && path === "/notifications/clear") {
           handlePostNotificationsClear(req, res);
+          return;
+        }
+
+        if (method === "POST" && path === "/digest/send") {
+          handlePostDigestSend(res);
           return;
         }
 

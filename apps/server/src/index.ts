@@ -1,6 +1,7 @@
 import { createServer, type Server } from "node:http";
 import {
   activeChannelsFromEnv,
+  digestEmailConfigured,
   createDatabase,
   defaultDatabasePath,
   migrate,
@@ -15,6 +16,7 @@ import {
   SqliteScheduledJobRepository,
   SqliteStatsRepository,
   SqliteTagRepository,
+  SqliteWeeklyDigestRepository,
 } from "@domainhunter/domain-core";
 import {
   createIsavailClientV1,
@@ -81,6 +83,8 @@ export function createDefaultApp(options?: {
     stats: new SqliteStatsRepository(db),
     preferences: new SqliteNotificationPreferenceRepository(db),
     activeChannels: () => activeChannelsFromEnv(process.env),
+    digests: new SqliteWeeklyDigestRepository(db),
+    digestEmailConfigured: () => digestEmailConfigured(process.env),
     providers: {
       whois: createWhoisClientV1(),
       rdap: createRdapClientV1(),
