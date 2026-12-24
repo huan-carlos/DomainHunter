@@ -10,6 +10,8 @@ O projeto ainda não usa versões numeradas. As entradas seguem os pull requests
 
 - Feed RSS de eventos (`GET /events.rss` na API e no painel) e métricas Prometheus (`GET /metrics`), com `DOMAINHUNTER_PUBLIC_URL` para os links do feed.
 
+- Monitoramento de DNS opt-in (`DOMAINHUNTER_DNS_MONITOR`, `_INTERVAL_HOURS`, `_SERVERS`): registros A, AAAA, MX, NS, TXT e CNAME dos domínios ACTIVE, evento `DNS_CHANGED`, `GET /domains/:id/dns` e seção "DNS" na página do domínio (migração v10).
+
 ## Autenticação por token na API (PR #2)
 
 **Mudança incompatível.** A API passou a exigir `Authorization: Bearer` em todas as rotas, exceto `GET /health`. Servidor e painel recusam iniciar sem `DOMAINHUNTER_API_TOKEN`, e o Docker Compose exige a variável.

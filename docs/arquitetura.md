@@ -31,6 +31,7 @@ Tecnologias: Node 24, TypeScript (execução com `--experimental-strip-types`), 
 2. O worker reserva o job, consulta as fontes (respeitando o intervalo mínimo) e passa o resultado à máquina de estados.
 3. A máquina de estados devolve o novo estado e os eventos; o motor de eventos grava a trilha em `domain_events`.
 3a. Para cada fonte cadastral (WHOIS, RDAP) que respondeu com sucesso, o instantâneo normalizado é gravado em `domain_snapshots` só se diferir do último da mesma fonte; falha de consulta não grava nada.
+3b. Com `DOMAINHUNTER_DNS_MONITOR=true`, o worker agenda um job `DNS` por domínio ACTIVE a cada intervalo (`dns_snapshots`, migração 10). O job usa o provider `node:dns/promises` (tempo limite de 5 s, uma tentativa), compara os registros ordenados com o último instantâneo e só grava se mudou; a primeira leitura é linha de base sem evento, uma mudança gera `DNS_CHANGED` (prioridade média) e falha não grava nada. O DNS nunca altera o estado do domínio.
 4. A política de frequência calcula `next_check_at` pela fase (A a E).
 5. Para cada evento notificável, as preferências decidem os canais; o serviço de notificações cria registros deduplicados, reserva o envio e entrega com novas tentativas.
 
@@ -49,6 +50,7 @@ Migrações em `packages/domain-core/src/db/migrations.ts`, controladas por `PRA
 | 7 | `api_tokens` | Tokens de API (hash, prefixo, escopo, expiração, uso, revogação) |
 | 8 | `domain_snapshots` | Instantâneos normalizados de WHOIS/RDAP por domínio e fonte, para o diff de alterações (máximo de 50 por domínio) |
 | 9 | `weekly_digest` | `weekly_digests` (semana ISO já enviada, reserva, tentativas e espera) e `digest_requests` (pedidos de envio manual feitos pela API) |
+| 10 | `dns_snapshots` | Instantâneos de DNS por domínio (registros A, AAAA, MX, NS, TXT e CNAME normalizados em JSON; máximo de 50 por domínio) |
 
 As migrações rodam na abertura do banco e nunca são reescritas; mudanças novas entram como uma nova versão.
 

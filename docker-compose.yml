@@ -38,6 +38,8 @@ services:
       # Sem valor padrão: o Compose recusa iniciar sem o token (openssl rand -base64 48).
       DOMAINHUNTER_API_TOKEN: ${DOMAINHUNTER_API_TOKEN:?defina DOMAINHUNTER_API_TOKEN}
       DOMAINHUNTER_PUBLIC_URL: ${DOMAINHUNTER_PUBLIC_URL:-}
+      DOMAINHUNTER_DNS_MONITOR: ${DOMAINHUNTER_DNS_MONITOR:-}
+      DOMAINHUNTER_DNS_INTERVAL_HOURS: ${DOMAINHUNTER_DNS_INTERVAL_HOURS:-}
       <<: *notification-env
     volumes:
       - domainhunter-data:/data
@@ -87,6 +89,9 @@ services:
       # Resumo semanal por e-mail; sem o dia, fica desligado.
       DOMAINHUNTER_WEEKLY_DIGEST_DAY: ${DOMAINHUNTER_WEEKLY_DIGEST_DAY:-}
       DOMAINHUNTER_WEEKLY_DIGEST_HOUR: ${DOMAINHUNTER_WEEKLY_DIGEST_HOUR:-}
+      DOMAINHUNTER_DNS_MONITOR: ${DOMAINHUNTER_DNS_MONITOR:-}
+      DOMAINHUNTER_DNS_INTERVAL_HOURS: ${DOMAINHUNTER_DNS_INTERVAL_HOURS:-}
+      DOMAINHUNTER_DNS_SERVERS: ${DOMAINHUNTER_DNS_SERVERS:-}
       <<: *notification-env
     volumes:
       - domainhunter-data:/data

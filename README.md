@@ -113,6 +113,7 @@ O servidor e o worker usam o mesmo caminho padrão para o banco local. No Docker
 | `DOMAINHUNTER_NOTIFICATION_EMAIL_TO` | Destinatário dos alertas por e-mail |
 | `DOMAINHUNTER_SMTP_*` | Configuração SMTP para envio por e-mail; sem host, os alertas ficam apenas no painel |
 | `DOMAINHUNTER_WEEKLY_DIGEST_DAY`, `DOMAINHUNTER_WEEKLY_DIGEST_HOUR` | Lidas pelo worker: resumo semanal por e-mail. `DAY` de 0 (domingo) a 6 (sábado); ausente ou vazio desliga. `HOUR` de 0 a 23 no fuso America/Sao_Paulo, padrão 8. Valores inválidos desligam e registram aviso. Usa o mesmo SMTP e destinatário dos alertas; sem eles, não envia |
+| `DOMAINHUNTER_DNS_MONITOR`, `DOMAINHUNTER_DNS_INTERVAL_HOURS`, `DOMAINHUNTER_DNS_SERVERS` | Monitoramento de DNS, opt-in. `DOMAINHUNTER_DNS_MONITOR=true` liga (padrão desligado; defina no worker e no servidor, para a API informar o estado). `INTERVAL_HOURS`: frequência por domínio, padrão 24, mínimo 1. `SERVERS`: servidores DNS separados por vírgula (opcional; padrão os do sistema). Só domínios ACTIVE; mudanças geram o evento `DNS_CHANGED` (prioridade média) |
 | `NTFY_URL`, `NTFY_TOPIC` | Canal ntfy (obrigatórias); autenticação opcional por `NTFY_TOKEN` (Bearer) ou `NTFY_USER` e `NTFY_PASSWORD` (Basic) |
 | `DISCORD_WEBHOOK_URL` | Canal Discord: URL do webhook do canal |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | Canal Telegram (ambas obrigatórias), via `sendMessage` da Bot API |
@@ -195,6 +196,7 @@ O worker (`automations`) acessa apenas o banco e não usa a API, portanto não p
 | `GET /domains/:id` | Consulta um domínio |
 | `GET /domains/:id/timeline` | Lista seus eventos |
 | `GET /domains/:id/changes` | Alterações observadas entre consultas WHOIS/RDAP (titular, expiração, nameservers, status): `{ "changes": [{ observedAt, source, changes: [{ campo, antes, depois }] }] }`, mais novas primeiro; `limit` de 1 a 100 (padrão 20). Veja [docs/api.md](docs/api.md) |
+| `GET /domains/:id/dns` | DNS atual e histórico de mudanças: `{ enabled, intervalHours, current: { observedAt, records } \| null, history: [{ observedAt, changes: [{ tipo, antes, depois, adicionados, removidos }] }] }`, mais novas primeiro; `limit` de 1 a 50 (padrão 20). Registros A, AAAA, MX, NS, TXT e CNAME. Sem monitoramento ligado, `enabled` é `false` e não há dados. Veja [docs/api.md](docs/api.md) |
 | `POST /domains/:id/check` | Enfileira uma consulta manual |
 | `PATCH /domains/:id` | Aceita `monitoringState` (`ACTIVE` ou `PAUSED`), `tags` (lista que substitui o conjunto) e `notes` (texto ou `null`), juntos ou separados. Tags: até 10 por domínio, 1 a 32 caracteres (letras, números, hífen e underscore), normalizadas em minúsculas. Notas: até 2000 caracteres. Entrada inválida responde 400 |
 | `DELETE /domains/:id` | Remove o acompanhamento |

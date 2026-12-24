@@ -43,6 +43,18 @@ O arquivo [`.env.example`](../.env.example) lista as variáveis com comentários
 | Telegram | **`TELEGRAM_BOT_TOKEN`**, **`TELEGRAM_CHAT_ID`**, `TELEGRAM_API_URL` |
 | Apprise | **`APPRISE_API_URL`** e (**`APPRISE_URLS`** ou **`APPRISE_KEY`**), `APPRISE_TAG` |
 
+### Monitoramento de DNS
+
+Opt-in e leve: consulta A, AAAA, MX, NS, TXT e CNAME de cada domínio ACTIVE e avisa quando algo muda. Desligado por padrão.
+
+| Variável | Função |
+| --- | --- |
+| `DOMAINHUNTER_DNS_MONITOR` | `true` liga o monitoramento. Defina no `automations` (quem consulta) e no `server` (para a API e o painel informarem que está ligado); o Compose já repassa aos dois |
+| `DOMAINHUNTER_DNS_INTERVAL_HOURS` | Intervalo entre consultas de um mesmo domínio, em horas; padrão 24, mínimo 1 |
+| `DOMAINHUNTER_DNS_SERVERS` | Servidores DNS separados por vírgula (`1.1.1.1,8.8.8.8`, porta opcional `ip:porta`); opcional, padrão os do sistema. Entradas inválidas são ignoradas com aviso |
+
+Cada consulta tem tempo limite de 5 s e uma tentativa. Os jobs seguem a fila do worker e usam o mesmo espaçamento das consultas iniciais (`INITIAL_CHECK_MIN_INTERVAL_MS`), sem rajadas. Falha de consulta é repetida pela fila e nunca grava dados nem evento.
+
 ### Resumo semanal
 
 O worker envia uma vez por semana um e-mail com expirações dos próximos 30 dias, janelas e liberações, mudanças de estado da semana, contagem por estado e notificações com falha. Usa o SMTP e o destinatário do canal de e-mail.
