@@ -22,6 +22,7 @@ import {
   ApiError,
   createApiClient,
   type ApiTokenDto,
+  type AppSettingsDto,
   type DomainApiClient,
 } from "./api.ts";
 import {
@@ -719,14 +720,133 @@ export function createWebApp(options: WebAppOptions): WebApp {
           }
         }
 
+        if (method === "POST" && (path === "/settings" || path === "/settings/digest" || path.startsWith("/settings/app"))) {
+          if (!isSameOrigin(req)) {
+            sendHtml(
+              res,
+              403,
+              renderErrorPage("Requisição recusada", "Origem da requisição não confere."),
+            );
+            return;
+          }
+        }
+
+        if (path === "/settings/app" || path === "/settings/app/test-email") {
+          if (method !== "POST") {
+            redirect(res, `${actionBase}/settings`);
+            return;
+          }
+          res.setHeader("cache-control", "no-store");
+          const loadApp = async (): Promise<AppSettingsDto | null> => {
+            try {
+              return await options.api.getAppSettings();
+            } catch {
+              return null;
+            }
+          };
+          const showSettings = async (
+            status: number,
+            extra: { error?: string; appValues?: Record<string, string>; appErrors?: Record<string, string> },
+          ): Promise<void> => {
+            let settings: Awaited<ReturnType<typeof options.api.getSettings>> | null = null;
+            try {
+              settings = await options.api.getSettings();
+            } catch {
+              settings = null;
+            }
+            sendHtml(
+              res,
+              status,
+              renderSettingsPage({
+                settings,
+                actionBase,
+                appSettings: await loadApp(),
+                ...(extra.error != null ? { error: extra.error } : {}),
+                ...(extra.appValues ? { appValues: extra.appValues } : {}),
+                ...(extra.appErrors ? { appErrors: extra.appErrors } : {}),
+              }),
+            );
+          };
+
+          if (path === "/settings/app/test-email") {
+            try {
+              await options.api.sendTestEmail();
+              redirect(res, `${actionBase}/settings?notice=test-email-sent`);
+            } catch (error) {
+              const status = error instanceof ApiError && error.status === 409 ? 409 : 502;
+              await showSettings(status, {
+                error: apiMessage(error, "Não foi possível enviar o e-mail de teste."),
+              });
+            }
+            return;
+          }
+
+          const form = await readFormBody(req);
+          const reset = (form["reset"] ?? "").trim();
+          const current = await loadApp();
+          if (current == null) {
+            await showSettings(502, { error: "Não foi possível carregar as configurações do painel." });
+            return;
+          }
+          const known = new Set(current.settings.map((s) => s.key));
+          const patch: Record<string, string | null> = {};
+          let appValues: Record<string, string> | undefined;
+          if (reset !== "") {
+            if (!known.has(reset)) {
+              await showSettings(400, { error: "Configuração desconhecida." });
+              return;
+            }
+            patch[reset] = null;
+          } else {
+            const section = form["section"] ?? "";
+            appValues = {};
+            for (const setting of current.settings) {
+              if (setting.section !== section) continue;
+              const submitted = (form[setting.key] ?? "").trim();
+              appValues[setting.key] = submitted;
+              // Só o que foi alterado vira sobrescrita: campos intactos continuam vindo do ambiente.
+              if (submitted !== (form[`orig_${setting.key}`] ?? "")) patch[setting.key] = submitted;
+            }
+          }
+          if (Object.keys(patch).length === 0) {
+            redirect(res, `${actionBase}/settings?notice=app-unchanged`);
+            return;
+          }
+          try {
+            await options.api.saveAppSettings(patch);
+            redirect(res, `${actionBase}/settings?notice=${reset !== "" ? "app-reset" : "app-saved"}`);
+          } catch (error) {
+            if (error instanceof ApiError && error.status === 400) {
+              await showSettings(400, {
+                error: "Corrija os campos indicados.",
+                ...(appValues ? { appValues } : {}),
+                appErrors: error.fieldErrors,
+              });
+            } else {
+              await showSettings(502, {
+                error: apiMessage(error, "Não foi possível salvar as configurações."),
+                ...(appValues ? { appValues } : {}),
+              });
+            }
+          }
+          return;
+        }
+
         if (method === "GET" && path === "/settings") {
           const notice = url.searchParams.get("notice");
           try {
             const settings = await options.api.getSettings();
+            let appSettings: AppSettingsDto | null = null;
+            try {
+              appSettings = await options.api.getAppSettings();
+            } catch {
+              appSettings = null;
+            }
+            res.setHeader("cache-control", "no-store");
             sendHtml(
               res,
               200,
-              renderSettingsPage({ settings, actionBase, notice }),
+              renderSettingsPage({ settings, actionBase, notice, appSettings }),
             );
           } catch (error) {
             const message =

@@ -157,6 +157,13 @@ function makeApi(overrides: Partial<DomainApiClient> = {}): DomainApiClient {
     },
     async revokeApiToken() {},
     async requestDigestSend() {},
+    async getAppSettings() {
+      return { settings: [], secrets: [] };
+    },
+    async saveAppSettings() {
+      return { settings: [], secrets: [] };
+    },
+    async sendTestEmail() {},
     async getSettings() {
       return { notificationEmail: null, expirationNoticeDays: 90, expirationNoticeDaysList: [90, 30, 7, 2] };
     },

@@ -499,7 +499,7 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
     if (!(deps.digestEmailConfigured?.() ?? false)) {
       sendJson(res, 409, {
         error: "email_not_configured",
-        message: "Configure o SMTP e DOMAINHUNTER_NOTIFICATION_EMAIL_TO para enviar o resumo.",
+        message: "Configure o SMTP e o destinatário (em /settings ou por DOMAINHUNTER_NOTIFICATION_EMAIL_TO) para enviar o resumo.",
       });
       return;
     }
