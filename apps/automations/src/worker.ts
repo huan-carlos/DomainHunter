@@ -12,6 +12,9 @@ import {
   sslMonitorFromEnv,
   SqliteSslSnapshotRepository,
   SqliteDnsSnapshotRepository,
+  errorStack,
+  noopLogger,
+  type Logger,
   SqliteDomainEventRepository,
   SqliteDomainSnapshotRepository,
   SqliteDomainWatchRepository,
@@ -96,6 +99,8 @@ export interface WorkerDeps {
   sslMonitor?: SslMonitorConfig;
   /** Provider SSL; cliente real (`node:tls`, porta 443) quando ausente. */
   sslProvider?: SslProvider;
+  /** Logger estruturado (padrão: silencioso). */
+  logger?: Logger;
 }
 
 /** Intervalo mínimo entre varreduras de agendamento de DNS. */
@@ -241,6 +246,7 @@ export function initialCheckHandler(
   notifications?: NotificationService,
   providers?: InitialCheckProviders,
   limiter?: InitialCheckLimiter,
+  logger: Logger = noopLogger,
 ): JobHandler {
   const whois = createWhoisClientV1();
   const rdap = createRdapClientV1();
@@ -254,6 +260,7 @@ export function initialCheckHandler(
       events,
       settings,
       snapshots: new SqliteDomainSnapshotRepository(db),
+      logger,
     });
     // Batch/import enqueue many INITIAL jobs: space the provider queries and
     // back off on RATE_LIMIT (the failed job is retried later by the queue).
@@ -291,6 +298,7 @@ export function initialCheckHandler(
  * FAILED with `lastError`; domain state is preserved (RN07).
  */
 export function createWorker(options: WorkerOptions, deps: WorkerDeps = {}): Worker {
+  const logger = deps.logger ?? noopLogger;
   const db = createDatabase(options.databasePath);
   migrate(db);
   const jobs = deps.jobs ?? new SqliteScheduledJobRepository(db);
@@ -316,7 +324,7 @@ export function createWorker(options: WorkerOptions, deps: WorkerDeps = {}): Wor
     deps.sslMonitor ?? sslMonitorFromEnv(process.env, (message) => console.warn(message));
   const sslHandler = sslCheckHandler(db, deps.sslProvider ?? createSslClientV1(), notifications, limiter);
   const handlers: Partial<Record<ScheduledJobKind, JobHandler>> = {
-    INITIAL: initialCheckHandler(db, notifications, undefined, limiter),
+    INITIAL: initialCheckHandler(db, notifications, undefined, limiter, logger),
     RELEASE_SCAN: releaseScanHandler(db, notifications),
     // Desligado: jobs DNS que sobraram na fila são encerrados sem consultar.
     DNS: dnsMonitor.enabled ? dnsHandler : async () => {},
@@ -338,7 +346,10 @@ export function createWorker(options: WorkerOptions, deps: WorkerDeps = {}): Wor
   function runTick(): void {
     if (tickRunning) return;
     tickRunning = true;
-    const promise = tick();
+    // Um tick que lança não pode virar rejeição não tratada (derrubaria o processo).
+    const promise = tick().catch((error: unknown) => {
+      logger.error("worker.tick_failed", { error, stack: errorStack(error) });
+    });
     inFlightTicks.add(promise);
     void promise.finally(() => {
       tickRunning = false;
@@ -352,9 +363,19 @@ export function createWorker(options: WorkerOptions, deps: WorkerDeps = {}): Wor
       jobs.update(job.id, { status: "SUCCEEDED", finishedAt: now });
       return;
     }
+    const jobFields = {
+      jobId: job.id,
+      kind: job.kind,
+      watchId: job.domainWatchId,
+      attempt: job.attempts,
+      maxAttempts: job.maxAttempts,
+    };
+    const startedAt = performance.now();
+    logger.info("job.started", jobFields);
     try {
       await handler(job, now);
       jobs.update(job.id, { status: "SUCCEEDED", finishedAt: now });
+      logger.info("job.succeeded", { ...jobFields, durationMs: Math.round(performance.now() - startedAt) });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const failed: Partial<ScheduledJob> = {
@@ -368,7 +389,27 @@ export function createWorker(options: WorkerOptions, deps: WorkerDeps = {}): Wor
         failed.nextRetryAt = new Date(new Date(now).getTime() + backoffMs).toISOString();
       }
       jobs.update(job.id, failed);
+      logger[failed.status === "PENDING" ? "warn" : "error"](
+        failed.status === "PENDING" ? "job.failed_will_retry" : "job.failed",
+        {
+          ...jobFields,
+          durationMs: Math.round(performance.now() - startedAt),
+          ...(failed.nextRetryAt != null ? { nextRetryAt: failed.nextRetryAt } : {}),
+          error,
+        },
+      );
     }
+  }
+
+  function logDispatch(channelGroup: string, summary: { attempted: number; sent: number; failed: number; errors: string[] }): void {
+    if (summary.attempted === 0) return;
+    logger[summary.failed > 0 ? "warn" : "info"]("notification.dispatch", {
+      channel: channelGroup,
+      attempted: summary.attempted,
+      sent: summary.sent,
+      failed: summary.failed,
+      ...(summary.errors.length > 0 ? { errors: summary.errors.slice(0, 5).join(" | ") } : {}),
+    });
   }
 
   async function tick(): Promise<void> {
@@ -402,16 +443,16 @@ export function createWorker(options: WorkerOptions, deps: WorkerDeps = {}): Wor
     // Email delivery is a dedicated queue independent of the monitoring
     // job queue (LEX-27, plan §9): a delivery failure never blocks
     // monitoring and vice-versa.
-    await notifications.dispatchPendingEmail(dispatchEmailLimit);
+    logDispatch("email", await notifications.dispatchPendingEmail(dispatchEmailLimit));
     // Webhook channels (ntfy, Discord, Telegram, Apprise) have their own
     // per-channel retry; a failing channel never affects the others.
-    await notifications.dispatchPendingWebhooks(dispatchEmailLimit);
+    logDispatch("webhook", await notifications.dispatchPendingWebhooks(dispatchEmailLimit));
     // Resumo semanal: também independente; um erro aqui nunca para o ciclo.
     try {
       await digest.runDue();
       await digest.runManualRequests();
     } catch (error) {
-      console.warn(`resumo semanal: ${error instanceof Error ? error.message : "falha inesperada"}`);
+      logger.warn("digest.failed", { error, stack: errorStack(error) });
     }
   }
 

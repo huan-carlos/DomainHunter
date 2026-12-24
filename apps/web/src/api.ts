@@ -13,6 +13,8 @@ import {
   type MonitoringPhase,
   type MonitoringState,
   type WatchPriority,
+  noopLogger,
+  type Logger,
 } from "@domainhunter/domain-core";
 
 /** Wire shape of a watch, as returned by the API (`serializeWatch`). */
@@ -266,6 +268,8 @@ export interface ApiClientOptions {
    * web server (`DOMAINHUNTER_API_TOKEN`); it is never rendered to the browser.
    */
   apiToken?: string;
+  /** Registra cada chamada à API (método, caminho, status, duração e falhas de rede). */
+  logger?: Logger;
 }
 
 /** Metadata of an API token (never includes the secret). */
@@ -317,10 +321,31 @@ export function createApiClient(options: ApiClientOptions): DomainApiClient {
   const rawFetch = options.fetchImpl ?? fetch;
   const apiToken = options.apiToken;
   /** Every API call goes through here so the Bearer header is never forgotten. */
-  const doFetch: typeof fetch = (input, init) => {
+  const logger = options.logger ?? noopLogger;
+  const doFetch: typeof fetch = async (input, init) => {
     const headers = new Headers(init?.headers);
     if (apiToken != null && apiToken !== "") headers.set("authorization", `Bearer ${apiToken}`);
-    return rawFetch(input, { ...init, headers });
+    const method = init?.method ?? "GET";
+    const path = String(input).slice(base.length).split("?")[0] || "/";
+    const startedAt = performance.now();
+    try {
+      const res = await rawFetch(input, { ...init, headers });
+      const fields = { method, path, status: res.status, durationMs: Math.round(performance.now() - startedAt) };
+      if (res.status >= 500) logger.error("api.request.failed", fields);
+      else if (res.status >= 400) logger.warn("api.request.rejected", fields);
+      else logger.debug("api.request", fields);
+      return res;
+    } catch (error) {
+      // O motivo real (ECONNREFUSED, ENOTFOUND, timeout) fica na `cause` do erro.
+      logger.error("api.request.network_error", {
+        method,
+        path,
+        apiUrl: base,
+        durationMs: Math.round(performance.now() - startedAt),
+        error,
+      });
+      throw error;
+    }
   };
 
   async function request<T>(path: string, init: RequestInit = {}): Promise<T> {

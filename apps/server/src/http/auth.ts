@@ -15,6 +15,9 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import {
+  errorStack,
+  noopLogger,
+  type Logger,
   generateApiToken,
   hashApiToken,
   looksLikeApiToken,
@@ -85,6 +88,8 @@ export interface AuthenticatedAppOptions {
   clock?: () => string;
   /** Receives operational warnings (never a token). */
   log?: (message: string) => void;
+  /** Logger estruturado para negações (401/403) e gestão de tokens. */
+  logger?: Logger;
   /**
    * Use the first `X-Forwarded-For` value as the client IP. Only enable behind
    * a trusted reverse proxy that overwrites the header; default off.
@@ -220,6 +225,7 @@ export function createAuthenticatedApp(inner: DomainApp, options: AuthenticatedA
   const tokens = options.tokens;
   const clock = options.clock ?? (() => new Date().toISOString());
   const log = options.log ?? ((m: string) => console.warn(m));
+  const logger = options.logger ?? noopLogger;
   const limiter = new FailureLimiter();
 
   async function handleTokenRoutes(
@@ -262,6 +268,7 @@ export function createAuthenticatedApp(inner: DomainApp, options: AuthenticatedA
       const expiresAt =
         typeof days === "number" ? new Date(Date.parse(now) + days * 86_400_000).toISOString() : null;
       const record = tokens.create({ name, scope: scope as ApiTokenScope, token, now, expiresAt });
+      logger.info("auth.token_created", { tokenId: record.id, name, scope, expiresAt });
       sendJson(res, 201, { ...serializeToken(record), token }, { "cache-control": "no-store" });
       return true;
     }
@@ -272,6 +279,7 @@ export function createAuthenticatedApp(inner: DomainApp, options: AuthenticatedA
         sendJson(res, 404, { error: "not_found" });
         return true;
       }
+      logger.info("auth.token_revoked", { tokenId: id });
       const record = tokens.list().find((t) => t.id === id);
       sendJson(res, 200, record ? serializeToken(record) : { id });
       return true;
@@ -318,6 +326,7 @@ export function createAuthenticatedApp(inner: DomainApp, options: AuthenticatedA
         const wait = limiter.blockedFor(ip, nowMs);
         if (wait > 0) {
           log(`auth: excesso de falhas de autenticação; origem bloqueada por ${wait}s`);
+          logger.warn("auth.blocked", { ip, method, path, retryAfterSeconds: wait });
           sendJson(res, 429, { error: "too_many_requests", message: "Muitas tentativas. Tente novamente mais tarde." }, {
             "retry-after": String(wait),
           });
@@ -325,6 +334,15 @@ export function createAuthenticatedApp(inner: DomainApp, options: AuthenticatedA
         }
         // Only a presented (invalid) credential counts; no header does not.
         if (presentedHeader != null) limiter.record(ip, nowMs);
+        const reason =
+          presentedHeader == null
+            ? "missing_credentials"
+            : record == null
+              ? "unknown_token"
+              : record.revokedAt != null
+                ? "revoked_token"
+                : "expired_token";
+        logger.warn("auth.unauthorized", { reason, ip, method, path });
         sendJson(res, 401, { error: "unauthorized", message: "Credenciais ausentes ou inválidas." }, {
           "www-authenticate": "Bearer",
         });
@@ -335,13 +353,14 @@ export function createAuthenticatedApp(inner: DomainApp, options: AuthenticatedA
       const isManagement = path === "/api-tokens" || path.startsWith("/api-tokens/");
       if (isManagement) {
         if (!isAdmin) {
+          logger.warn("auth.forbidden", { reason: "admin_required", method, path });
           sendJson(res, 403, { error: "forbidden", message: "Esta operação exige o token de administração." });
           return;
         }
         try {
           if (await handleTokenRoutes(method, path, req, res, now)) return;
         } catch (error) {
-          console.error("unexpected error handling token request", error instanceof Error ? error.message : "erro");
+          logger.error("auth.token_route_failed", { method, path, error, stack: errorStack(error) });
           sendJson(res, 500, { error: "internal_error", message: "Erro interno. Tente novamente." });
           return;
         }
@@ -351,6 +370,7 @@ export function createAuthenticatedApp(inner: DomainApp, options: AuthenticatedA
 
       if (record != null) {
         if (record.scope === "read" && method !== "GET" && method !== "HEAD") {
+          logger.warn("auth.forbidden", { reason: "read_token_write", method, path, tokenId: record.id });
           sendJson(res, 403, { error: "forbidden", message: "Token sem permissão de escrita." });
           return;
         }

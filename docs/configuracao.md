@@ -108,6 +108,43 @@ O Compose recusa iniciar sem `DOMAINHUNTER_API_TOKEN` e `DOMAINHUNTER_PASSWORD`.
 
 Guarde a senha e o token em um gerenciador de senhas. Para trocá-los, altere as variáveis e faça um novo deploy.
 
+## Logs e observabilidade
+
+Os três serviços escrevem uma linha por evento no stdout (`debug` e `info`) ou no stderr (`warn` e `error`), então tudo aparece em `docker logs`:
+
+```bash
+docker logs -f domainhunter-web
+docker logs -f domainhunter-server
+docker logs -f domainhunter-automations
+```
+
+Formato de texto (padrão): `timestamp NÍVEL componente evento campo=valor ...`. Com `DOMAINHUNTER_LOG_FORMAT=json`, cada linha é um objeto JSON, pronto para Loki, ELK ou `jq`.
+
+| Variável | Uso | Padrão |
+| --- | --- | --- |
+| `DOMAINHUNTER_LOG_LEVEL` | `debug`, `info`, `warn`, `error` ou `silent` | `info` |
+| `DOMAINHUNTER_LOG_FORMAT` | `text` ou `json` | `text` |
+
+O que é registrado:
+
+- **Toda requisição HTTP** (`http.request`) no `server` e no `web`: método, caminho (sem query string), status e duração. 4xx saem como `warn` e 5xx como `error`; `GET /health` só aparece em `debug`.
+- **Chamadas do painel à API** (`api.request.*`): status e duração; em falha de rede, a causa real (`cause`, `causeCode`, como `ENOTFOUND` ou `ECONNREFUSED`).
+- **Domínios**: `domain.registered`, `domain.reactivated`, `domain.register.duplicate`, `domain.register.rejected`, `domain.register.failed` (painel), `domain.updated`, `domain.removed`, `domain.check.queued`, `domain.batch.done`, além de `initial_check.source_failed` (falha de cada provedor) e `initial_check.done`.
+- **Jobs do worker**: `job.started`, `job.succeeded`, `job.failed_will_retry` (com `nextRetryAt`) e `job.failed`; envios em `notification.dispatch`; falhas de ciclo em `worker.tick_failed`.
+- **Acesso**: `auth.login.success`, `auth.login.failed`, `auth.unauthorized` (com o motivo), `auth.forbidden`, `auth.blocked`, criação e revogação de tokens.
+- **Erros inesperados** (`http.unexpected_error`, `process.unhandled_rejection`) incluem a stack.
+
+Campos cujo nome contém `token`, `password`, `senha`, `secret`, `authorization`, `cookie` ou `api key` saem como `[redacted]` (identificadores como `tokenId` não). O Compose rotaciona os logs do container (10 MB, 5 arquivos).
+
+Exemplo de falha ao cadastrar um domínio com a API inacessível:
+
+```text
+INFO  web domain.register.requested domain=exemplo.com.br
+ERROR web api.request.network_error method=POST path=/domains apiUrl=http://server:3000 error="fetch failed" cause="getaddrinfo ENOTFOUND server" causeCode=ENOTFOUND
+ERROR web domain.register.failed domain=exemplo.com.br apiStatus=0 apiCode=network_error
+ERROR web http.request method=POST path=/domains status=502 durationMs=584
+```
+
 ## Backup
 
 Todo o estado está no arquivo SQLite (volume `domainhunter-data`). Copie-o com os processos parados, ou use `sqlite3 <arquivo> ".backup <destino>"`.
