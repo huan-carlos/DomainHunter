@@ -18,6 +18,19 @@ O projeto ainda não usa versões numeradas. As entradas seguem os pull requests
 
 - Monitoramento de SSL opt-in (`DOMAINHUNTER_SSL_MONITOR`, `_INTERVAL_HOURS`): certificado dos domínios ACTIVE na porta 443, eventos `SSL_CHANGED`, `SSL_EXPIRING` (30, 14, 7 e 3 dias) e `SSL_INVALID`, `GET /domains/:id/ssl`, seção "Certificado SSL" na página do domínio e métrica `domainhunter_ssl_certificates` (migração v11).
 
+## Logs e observabilidade
+
+Antes, o projeto quase não registrava nada: respostas 4xx/5xx e falhas ao cadastrar um domínio não deixavam rastro em `docker logs`. Agora cada requisição HTTP, cada movimentação de domínio, cada job do worker e cada falha (com a causa real de erros de rede) viram uma linha de log estruturada.
+
+Novidades:
+- Logger compartilhado em `packages/domain-core` (`DOMAINHUNTER_LOG_LEVEL`, `DOMAINHUNTER_LOG_FORMAT`), com máscara automática de tokens, senhas e cookies.
+- Access log no `server` e no `web`; log das chamadas do painel à API; log de login, 401/403 e gestão de tokens.
+- O `automations` registra inicialização, início/fim/falha de cada job e resultado dos envios de notificação.
+- O worker passou a tratar a falha de um ciclo (`worker.tick_failed`) em vez de deixar uma rejeição não tratada derrubar o processo.
+- Rotação de logs no Compose (10 MB, 5 arquivos por serviço).
+
+Não há mudança incompatível: sem as variáveis novas, o nível é `info` e o formato é texto. Veja [Logs e observabilidade](configuracao.md#logs-e-observabilidade).
+
 ## Autenticação por token na API (PR #2)
 
 **Mudança incompatível.** A API passou a exigir `Authorization: Bearer` em todas as rotas, exceto `GET /health`. Servidor e painel recusam iniciar sem `DOMAINHUNTER_API_TOKEN`, e o Docker Compose exige a variável.

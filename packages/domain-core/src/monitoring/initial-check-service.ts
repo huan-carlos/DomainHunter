@@ -32,6 +32,7 @@ import {
   type RdapResultLike,
   type WhoisRecordLike,
 } from "../state-machine/normalize.ts";
+import { noopLogger, type Logger } from "../logging/logger.ts";
 import { computeNextCheckAt, derivePhase, type PhaseFrequency } from "./next-check-policy.ts";
 
 /** Source identifiers the initial check can query. */
@@ -61,6 +62,8 @@ export interface InitialCheckServiceDeps {
    * times drive the approaching-expiration events (one per lead time/cycle).
    */
   settings?: Pick<NotificationSettingsRepository, "get">;
+  /** Registra falhas por provider e o resultado de cada checagem. */
+  logger?: Logger;
 }
 
 /** Lead times already emitted for this watch (evidence of earlier approaching events). */
@@ -116,6 +119,7 @@ function snapshotFromWatch(watch: DomainWatch): DomainStateSnapshot {
 
 export function createInitialCheckService(deps: InitialCheckServiceDeps) {
   const clock = deps.clock ?? (() => new Date().toISOString());
+  const logger = deps.logger ?? noopLogger;
 
   async function run(input: {
     watchId: string;
@@ -138,6 +142,7 @@ export function createInitialCheckService(deps: InitialCheckServiceDeps) {
       isavail: "skipped",
     };
     const failures: string[] = [];
+    const domainName = watch.domain;
 
     async function collect(
       source: InitialCheckSource,
@@ -153,6 +158,7 @@ export function createInitialCheckService(deps: InitialCheckServiceDeps) {
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         failures.push(`${source}: ${message}`);
+        logger.warn("initial_check.source_failed", { domain: domainName, source, error });
       }
     }
 
@@ -179,6 +185,13 @@ export function createInitialCheckService(deps: InitialCheckServiceDeps) {
       }
     }
     const checkFailed = observations.length === 0;
+    logger[checkFailed ? "warn" : "info"]("initial_check.done", {
+      domain: watch.domain,
+      whois: sources.whois,
+      rdap: sources.rdap,
+      isavail: sources.isavail,
+      technicalFailure: checkFailed,
+    });
     const result = transitionDomainState({
       current: snapshotFromWatch(watch),
       observations,
@@ -239,6 +252,11 @@ export function createInitialCheckService(deps: InitialCheckServiceDeps) {
       clientVersions,
     });
 
+    logger.info("initial_check.state", {
+      domain: watch.domain,
+      status: result.next.status,
+      events: events.map((event) => event.type).join(",") || "none",
+    });
     return {
       watch: updated,
       events,

@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/logo.svg" alt="Logo do DomainHunter" width="120" height="120" />
+</p>
+
 # DomainHunter
 
 Aplicação para acompanhar domínios `.br`. O painel permite cadastrar domínios, consultar o estado observado, ver o histórico de eventos, solicitar uma verificação, pausar o acompanhamento e configurar notificações.
@@ -141,6 +145,10 @@ docker compose up -d --build
 ```
 
 O Compose inicia painel, API e worker. O painel é publicado somente em `127.0.0.1:6645` por padrão; altere `WEB_PORT` se necessário. Para acesso externo, configure um proxy reverso com HTTPS apontando para essa porta. O Compose exige `DOMAINHUNTER_API_TOKEN` (sem valor padrão) e o repassa ao `server` e ao `web`. A API fica na rede interna do Compose. O volume `domainhunter-data` conserva o banco entre reinicializações.
+
+## Logs
+
+Server, painel e worker escrevem logs estruturados no stdout/stderr (`docker logs -f domainhunter-web`). Ajuste com `DOMAINHUNTER_LOG_LEVEL` (`debug`, `info`, `warn`, `error`, `silent`) e `DOMAINHUNTER_LOG_FORMAT` (`text` ou `json`). Detalhes e a lista de eventos em [docs/configuracao.md](docs/configuracao.md#logs-e-observabilidade).
 
 ## Verificação
 

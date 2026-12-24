@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="128" height="128" role="img" aria-label="DomainHunter">
+  <style>
+    .bg { fill: #ECEDEA; stroke: #1C2833; }
+    .prompt { stroke: #1C2833; }
+    .cursor { fill: #C2402B; }
+    @media (prefers-color-scheme: dark) {
+      .bg { fill: #12161C; stroke: #E4E7E3; }
+      .prompt { stroke: #E4E7E3; }
+      .cursor { fill: #E25C42; }
+    }
+  </style>
+  <rect class="bg" x="3" y="3" width="58" height="58" stroke-width="6"/>
+  <path class="prompt" d="M17 19 L33 32 L17 45" fill="none" stroke-width="7" stroke-linejoin="miter" stroke-miterlimit="10"/>
+  <rect class="cursor" x="38" y="18" width="10" height="28"/>
+</svg>

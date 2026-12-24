@@ -19,6 +19,13 @@ import {
   type ServerResponse,
 } from "node:http";
 import {
+  attachAccessLog,
+  createEnvLogger,
+  errorStack,
+  noopLogger,
+  type Logger,
+} from "@domainhunter/domain-core";
+import {
   ApiError,
   createApiClient,
   type ApiTokenDto,
@@ -50,6 +57,8 @@ import { renderTokensPage } from "./tokens-page.ts";
 
 export interface WebAppOptions {
   api: DomainApiClient;
+  /** Logger estruturado (padrão: silencioso). */
+  logger?: Logger;
   /** Same-origin prefix used to build action form targets. */
   actionBase?: string;
   /** Official registrar flow URL (RF-032). */
@@ -158,6 +167,7 @@ export function createWebApp(options: WebAppOptions): WebApp {
     process.env.REGISTRO_BR_URL ??
     "https://registro.br/dominio/";
   const authPassword = options.authPassword ?? null;
+  const logger = options.logger ?? noopLogger;
   const authSecret = authPassword != null ? deriveSecret(authPassword) : null;
 
   return {
@@ -209,9 +219,11 @@ export function createWebApp(options: WebAppOptions): WebApp {
               "set-cookie",
               issueSession(authSecret, Date.now()).cookie,
             );
+            logger.info("auth.login.success", { ip: req.socket.remoteAddress });
             redirect(res, `${actionBase}${next}`);
             return;
           }
+          logger.warn("auth.login.failed", { ip: req.socket.remoteAddress });
           const nextAfterError = next === "/" ? null : next;
           sendHtml(
             res,
@@ -227,6 +239,7 @@ export function createWebApp(options: WebAppOptions): WebApp {
 
         if (method === "POST" && path === "/logout") {
           res.setHeader("set-cookie", clearSessionCookie());
+          logger.info("auth.logout");
           redirect(res, `${actionBase}/login`);
           return;
         }
@@ -301,7 +314,8 @@ export function createWebApp(options: WebAppOptions): WebApp {
               connection: "close",
             });
             res.end(body);
-          } catch {
+          } catch (error) {
+            logger.error("domain.export.failed", { format, error });
             sendHtml(
               res,
               502,
@@ -316,6 +330,7 @@ export function createWebApp(options: WebAppOptions): WebApp {
           const rawDomain = (form["domain"] ?? "").trim();
           const validation = validateBrDomain(rawDomain);
           if (!validation.valid) {
+            logger.warn("domain.register.invalid_input", { input: rawDomain, reason: validation.message });
             sendHtml(
               res,
               400,
@@ -328,9 +343,15 @@ export function createWebApp(options: WebAppOptions): WebApp {
             return;
           }
           let outcome;
+          logger.info("domain.register.requested", { domain: validation.normalized });
           try {
             outcome = await options.api.registerDomain(validation.normalized);
           } catch (error) {
+            logger.error("domain.register.failed", {
+              domain: validation.normalized,
+              ...(error instanceof ApiError ? { apiStatus: error.status, apiCode: error.code } : {}),
+              error,
+            });
             const message =
               error instanceof ApiError
                 ? error.message
@@ -347,6 +368,7 @@ export function createWebApp(options: WebAppOptions): WebApp {
             return;
           }
           if (outcome.kind === "already_watched") {
+            logger.info("domain.register.duplicate", { domain: outcome.domain });
             sendHtml(
               res,
               409,
@@ -358,6 +380,13 @@ export function createWebApp(options: WebAppOptions): WebApp {
             );
             return;
           }
+          logger[outcome.result.initialCheck.succeeded ? "info" : "warn"]("domain.register.completed", {
+            domain: validation.normalized,
+            watchId: outcome.result.watch.id,
+            whois: outcome.result.initialCheck.sources.whois,
+            rdap: outcome.result.initialCheck.sources.rdap,
+            isavail: outcome.result.initialCheck.sources.isavail,
+          });
           sendHtml(
             res,
             201,
@@ -616,6 +645,11 @@ export function createWebApp(options: WebAppOptions): WebApp {
 
         if (path === "/settings/tokens" || path.startsWith("/settings/tokens/")) {
           if (method === "POST" && !isSameOrigin(req)) {
+            logger.warn("http.origin_mismatch", {
+              path,
+              origin: req.headers.origin,
+              host: req.headers.host,
+            });
             sendHtml(
               res,
               403,
@@ -1100,6 +1134,13 @@ export function createWebApp(options: WebAppOptions): WebApp {
           ),
         );
       } catch (error) {
+        logger.error("http.unexpected_error", {
+          method: req.method ?? "GET",
+          path: (req.url ?? "/").split("?")[0],
+          ...(error instanceof ApiError ? { apiStatus: error.status, apiCode: error.code } : {}),
+          error,
+          stack: errorStack(error),
+        });
         const message = error instanceof Error ? error.message : String(error);
         sendHtml(
           res,
@@ -1115,8 +1156,12 @@ export function createWebServer(options: {
   port: number;
   host?: string;
   app: WebApp;
+  /** Recebe o access log (uma linha por requisição). Padrão: silencioso. */
+  logger?: Logger;
 }): Server {
+  const logger = options.logger ?? noopLogger;
   return createServer((req, res) => {
+    attachAccessLog(logger, req, res);
     void options.app.handle(req, res);
   }).listen(options.port, options.host ?? "127.0.0.1");
 }
@@ -1145,11 +1190,18 @@ export function apiClientOptionsFromEnv(
 /** Build the default app from the environment. */
 export function createDefaultWebApp(options?: {
   api?: DomainApiClient;
+  logger?: Logger;
 }): WebApp {
   const apiBaseUrl =
     process.env.DOMAINHUNTER_API_URL ?? "http://127.0.0.1:3000";
   const appOptions: WebAppOptions = {
-    api: options?.api ?? createApiClient(apiClientOptionsFromEnv(apiBaseUrl)),
+    api:
+      options?.api ??
+      createApiClient({
+        ...apiClientOptionsFromEnv(apiBaseUrl),
+        ...(options?.logger != null ? { logger: options.logger } : {}),
+      }),
+    ...(options?.logger != null ? { logger: options.logger } : {}),
   };
   const authPassword = process.env.DOMAINHUNTER_PASSWORD;
   appOptions.authPassword =
@@ -1162,19 +1214,26 @@ export function createDefaultWebApp(options?: {
 if (import.meta.main) {
   const port = Number(process.env.PORT ?? 8080);
   const host = process.env.HOST ?? "127.0.0.1";
+  const logger = createEnvLogger("web");
   let app: WebApp;
   try {
-    app = createDefaultWebApp();
+    app = createDefaultWebApp({ logger });
   } catch (error) {
-    console.error(`domainhunter-web: ${error instanceof Error ? error.message : "falha ao iniciar"}`);
+    logger.error("web.start.failed", { error, stack: errorStack(error) });
     process.exit(1);
   }
-  const server = createWebServer({ port, host, app });
-  console.log(`domainhunter-web listening on http://${host}:${port}`);
+  const server = createWebServer({ port, host, app, logger });
+  logger.info("web.listening", {
+    host,
+    port,
+    apiUrl: process.env.DOMAINHUNTER_API_URL ?? "http://127.0.0.1:3000",
+    logLevel: process.env.DOMAINHUNTER_LOG_LEVEL ?? "info",
+  });
+  process.on("unhandledRejection", (reason) => logger.error("process.unhandled_rejection", { error: reason, stack: errorStack(reason) }));
   if (process.env.DOMAINHUNTER_PASSWORD == null) {
-    console.log(
-      `domainhunter-web: login ativo — senha padrão '${DEFAULT_AUTH_PASSWORD}' (defina DOMAINHUNTER_PASSWORD para usar outra)`,
-    );
+    logger.warn("web.default_password", {
+      message: `login ativo com a senha padrão '${DEFAULT_AUTH_PASSWORD}'; defina DOMAINHUNTER_PASSWORD para usar outra`,
+    });
   }
   const shutdown = (): void => {
     server.close(() => process.exit(0));

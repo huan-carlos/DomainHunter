@@ -157,6 +157,19 @@ export interface PageShellOptions {
   script?: string;
 }
 
+/**
+ * Favicon: prompt `▸` + block cursor, same mark as `docs/logo.svg`. Inlined as a
+ * data URI so it needs no route (and is reachable on the login page).
+ */
+const FAVICON_SVG =
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">` +
+  `<style>.bg{fill:#ECEDEA;stroke:#1C2833}.p{stroke:#1C2833}.c{fill:#C2402B}` +
+  `@media (prefers-color-scheme:dark){.bg{fill:#12161C;stroke:#E4E7E3}.p{stroke:#E4E7E3}.c{fill:#E25C42}}</style>` +
+  `<rect class="bg" x="3" y="3" width="58" height="58" stroke-width="6"/>` +
+  `<path class="p" d="M17 19L33 32L17 45" fill="none" stroke-width="7" stroke-miterlimit="10"/>` +
+  `<rect class="c" x="38" y="18" width="10" height="28"/></svg>`;
+const FAVICON_HREF = `data:image/svg+xml,${encodeURIComponent(FAVICON_SVG)}`;
+
 export function pageShell(options: PageShellOptions): string {
   const widthClass = options.narrow === true ? " container--narrow" : "";
   const nav =
@@ -168,6 +181,7 @@ export function pageShell(options: PageShellOptions): string {
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>${escapeHtml(options.title)}</title>
+  <link rel="icon" type="image/svg+xml" href="${FAVICON_HREF}" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link

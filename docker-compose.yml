@@ -24,6 +24,13 @@ x-notification-env: &notification-env
   APPRISE_KEY: ${APPRISE_KEY:-}
   APPRISE_TAG: ${APPRISE_TAG:-}
 
+# Rotação dos logs do container, para o disco não encher.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "5"
+
 services:
   server:
     container_name: domainhunter-server
@@ -42,10 +49,14 @@ services:
       DOMAINHUNTER_DNS_INTERVAL_HOURS: ${DOMAINHUNTER_DNS_INTERVAL_HOURS:-}
       DOMAINHUNTER_SSL_MONITOR: ${DOMAINHUNTER_SSL_MONITOR:-}
       DOMAINHUNTER_SSL_INTERVAL_HOURS: ${DOMAINHUNTER_SSL_INTERVAL_HOURS:-}
+      # Logs: nível (debug|info|warn|error|silent) e formato (text|json); veja `docker logs`.
+      DOMAINHUNTER_LOG_LEVEL: ${DOMAINHUNTER_LOG_LEVEL:-info}
+      DOMAINHUNTER_LOG_FORMAT: ${DOMAINHUNTER_LOG_FORMAT:-text}
       <<: *notification-env
     volumes:
       - domainhunter-data:/data
     restart: unless-stopped
+    logging: *logging
     healthcheck:
       test:
         - CMD
@@ -70,12 +81,16 @@ services:
       DOMAINHUNTER_API_TOKEN: ${DOMAINHUNTER_API_TOKEN:?defina DOMAINHUNTER_API_TOKEN}
       DOMAINHUNTER_PASSWORD: ${DOMAINHUNTER_PASSWORD:?set DOMAINHUNTER_PASSWORD in .env}
       REGISTRO_BR_URL: ${REGISTRO_BR_URL:-https://registro.br/dominio/}
+      # Logs: nível (debug|info|warn|error|silent) e formato (text|json); veja `docker logs`.
+      DOMAINHUNTER_LOG_LEVEL: ${DOMAINHUNTER_LOG_LEVEL:-info}
+      DOMAINHUNTER_LOG_FORMAT: ${DOMAINHUNTER_LOG_FORMAT:-text}
     ports:
       - "127.0.0.1:${WEB_PORT:-6645}:8080"
     depends_on:
       server:
         condition: service_healthy
     restart: unless-stopped
+    logging: *logging
 
   automations:
     container_name: domainhunter-automations
@@ -96,6 +111,9 @@ services:
       DOMAINHUNTER_SSL_MONITOR: ${DOMAINHUNTER_SSL_MONITOR:-}
       DOMAINHUNTER_SSL_INTERVAL_HOURS: ${DOMAINHUNTER_SSL_INTERVAL_HOURS:-}
       DOMAINHUNTER_DNS_SERVERS: ${DOMAINHUNTER_DNS_SERVERS:-}
+      # Logs: nível (debug|info|warn|error|silent) e formato (text|json); veja `docker logs`.
+      DOMAINHUNTER_LOG_LEVEL: ${DOMAINHUNTER_LOG_LEVEL:-info}
+      DOMAINHUNTER_LOG_FORMAT: ${DOMAINHUNTER_LOG_FORMAT:-text}
       <<: *notification-env
     volumes:
       - domainhunter-data:/data
@@ -103,6 +121,7 @@ services:
       server:
         condition: service_healthy
     restart: unless-stopped
+    logging: *logging
 
 volumes:
   domainhunter-data:
