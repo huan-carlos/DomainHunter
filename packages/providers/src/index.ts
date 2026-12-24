@@ -31,3 +31,8 @@ export * from "./release/calendar-parser.ts";
 export * from "./release/list-parser.ts";
 export * from "./release/transport.ts";
 export * from "./release/client.ts";
+export * from "./dns-provider.ts";
+export * from "./dns/version.ts";
+export * from "./dns/errors.ts";
+export * from "./dns/client.ts";
+export * from "./dns/mock.ts";
