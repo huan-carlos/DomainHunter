@@ -7,6 +7,8 @@ import {
   migrate,
   SqliteDomainEventRepository,
   SqliteDomainSnapshotRepository,
+  SqliteEventFeedRepository,
+  SqliteMetricsRepository,
   SqliteDomainWatchRepository,
   SqliteNotificationRepository,
   SqliteNotificationSettingsRepository,
@@ -726,6 +728,70 @@ describe("GET /calendar.ics", () => {
       assert.equal(body.includes(b.id), false);
       const missing = await fetch(`http://127.0.0.1:${port}/calendar.ics?domain=nope`);
       assert.equal(missing.status, 404);
+    } finally {
+      await close();
+    }
+  });
+});
+
+describe("GET /events.rss e /metrics", () => {
+  function seed() {
+    const db = createInMemoryDatabase();
+    migrate(db);
+    const watches = new SqliteDomainWatchRepository(db);
+    const events = new SqliteDomainEventRepository(db);
+    const base = { userId: null, status: "REGISTERED", priority: "HIGH", nextCheckAt: FIXED_NOW } as const;
+    const a = watches.create({ ...base, domain: "a.com.br" });
+    const b = watches.create({ ...base, domain: "b.com.br" });
+    const mk = (id: string, type: string, at: string, newValue: string | null = null) =>
+      events.create({
+        domainWatchId: id, type: type as never, source: "system", sourceVersion: "1", occurredAt: at,
+        previousValue: null, newValue, evidenceJson: "{}", priority: null,
+      });
+    mk(a.id, "DOMAIN_AVAILABLE", "2026-08-01T00:00:00.000Z", "a&b<c>\"d\"");
+    mk(a.id, "CHECK_SUCCEEDED", "2026-08-02T00:00:00.000Z");
+    mk(b.id, "DOMAIN_RENEWED", "2026-08-03T00:00:00.000Z");
+    return { db, watches, events, a, b };
+  }
+
+  it("serves RSS with the right content type, escaping and base URL", async () => {
+    const { db, watches, events, a } = seed();
+    const { port, close } = await startApp(
+      makeDeps({ watches, events, eventFeed: new SqliteEventFeedRepository(db), publicUrl: "https://painel.exemplo" }),
+    );
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/events.rss`);
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get("content-type"), "application/rss+xml; charset=utf-8");
+      const body = await res.text();
+      assert.equal((body.match(/<item>/g) ?? []).length, 2);
+      assert.equal(body.includes("Consulta bem-sucedida"), false);
+      assert.match(body, /a&amp;b&lt;c&gt;&quot;d&quot;/);
+      assert.match(body, new RegExp(`<link>https://painel\\.exemplo/domains/${a.id}</link>`));
+
+      const one = await (await fetch(`http://127.0.0.1:${port}/events.rss?domain=${a.id}`)).text();
+      assert.equal((one.match(/<item>/g) ?? []).length, 1);
+      const missing = await fetch(`http://127.0.0.1:${port}/events.rss?domain=nope`);
+      assert.equal(missing.status, 404);
+    } finally {
+      await close();
+    }
+  });
+
+  it("serves Prometheus text with HELP/TYPE", async () => {
+    const { db, watches, events } = seed();
+    const { port, close } = await startApp(
+      makeDeps({ watches, events, metrics: new SqliteMetricsRepository(db), version: "9.9.9" }),
+    );
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/metrics`);
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get("content-type"), "text/plain; version=0.0.4; charset=utf-8");
+      const body = await res.text();
+      assert.match(body, /# TYPE domainhunter_domains gauge/);
+      assert.match(body, /^domainhunter_domains\{status="REGISTERED"\} 2$/m);
+      assert.match(body, /^domainhunter_events_total\{type="DOMAIN_AVAILABLE"\} 1$/m);
+      assert.match(body, /^domainhunter_build_info\{version="9\.9\.9"\} 1$/m);
     } finally {
       await close();
     }

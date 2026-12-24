@@ -24,6 +24,8 @@
  *   DELETE /domains/:id      — stop/remove monitoring (RF-023)
  *   POST /digest/send        — pede o envio imediato do resumo semanal (202; 409 sem e-mail)
  *   GET  /calendar.ics       — iCalendar export (optional ?domain=<id>)
+ *   GET  /events.rss         — feed RSS 2.0 dos 50 eventos notificáveis mais recentes (?domain=<id>)
+ *   GET  /metrics            — métricas Prometheus (texto 0.0.4)
  *   GET  /health             — healthcheck
  *
  * Responses are JSON; dates are ISO-8601 UTC (RNF-018). The app is built on
@@ -48,6 +50,11 @@ import {
   type PreferenceRule,
   DEFAULT_EXPIRATION_NOTICE_DAYS,
   generateCalendar,
+  generateRss,
+  renderPrometheus,
+  RSS_MAX_ITEMS,
+  type EventFeedRepository,
+  type MetricsRepository,
   normalizeNoticeDays,
   type PhaseFrequency,
   type ReleaseProcessRepository,
@@ -96,6 +103,14 @@ export interface DomainAppDeps {
   digests?: WeeklyDigestRepository;
   /** True quando SMTP e destinatário estão configurados (padrão: falso). */
   digestEmailConfigured?: () => boolean;
+  /** Eventos notificáveis para o feed RSS (`GET /events.rss`). */
+  eventFeed?: EventFeedRepository;
+  /** Contagens agregadas para `GET /metrics`. */
+  metrics?: MetricsRepository;
+  /** URL pública do painel (`DOMAINHUNTER_PUBLIC_URL`); base dos links do feed. */
+  publicUrl?: string;
+  /** Versão exposta em `domainhunter_build_info`. */
+  version?: string;
   /** Release processes, used by the calendar export. */
   releaseProcesses?: ReleaseProcessRepository;
   providers: {
@@ -927,6 +942,50 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
     res.end(body);
   }
 
+  /** Feed RSS dos eventos notificáveis mais recentes. */
+  function handleGetEventsRss(url: URL, res: ServerResponse): void {
+    const domainId = url.searchParams.get("domain");
+    let domain: string | null = null;
+    if (domainId != null && domainId !== "") {
+      const watch = deps.watches.findById(domainId);
+      if (!watch) {
+        sendJson(res, 404, { error: "not_found", id: domainId });
+        return;
+      }
+      domain = watch.domain;
+    }
+    const events =
+      deps.eventFeed?.listRecent({
+        limit: RSS_MAX_ITEMS,
+        ...(domain != null ? { domainWatchId: domainId as string } : {}),
+      }) ?? [];
+    const body = generateRss({
+      events,
+      baseUrl: deps.publicUrl ?? null,
+      domain,
+      now: deps.clock?.() ?? new Date().toISOString(),
+    });
+    res.writeHead(200, {
+      "content-type": "application/rss+xml; charset=utf-8",
+      "connection": "close",
+    });
+    res.end(body);
+  }
+
+  /** Métricas no formato texto do Prometheus. */
+  function handleGetMetrics(res: ServerResponse): void {
+    if (!deps.metrics) {
+      sendJson(res, 501, { error: "not_available" });
+      return;
+    }
+    const snapshot = deps.metrics.collect(deps.clock?.() ?? new Date().toISOString());
+    res.writeHead(200, {
+      "content-type": "text/plain; version=0.0.4; charset=utf-8",
+      "connection": "close",
+    });
+    res.end(renderPrometheus(snapshot, deps.version ?? "dev"));
+  }
+
   function handleHealth(_req: IncomingMessage, res: ServerResponse): void {
     sendJson(res, 200, { status: "ok", service: "domainhunter-server" });
   }
@@ -945,6 +1004,16 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
 
         if (method === "GET" && path === "/calendar.ics") {
           handleGetCalendar(url, res);
+          return;
+        }
+
+        if (method === "GET" && path === "/events.rss") {
+          handleGetEventsRss(url, res);
+          return;
+        }
+
+        if (method === "GET" && path === "/metrics") {
+          handleGetMetrics(res);
           return;
         }
 

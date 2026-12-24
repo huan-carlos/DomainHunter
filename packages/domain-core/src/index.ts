@@ -46,3 +46,5 @@ export * from "./notification-preferences/preferences.ts";
 export * from "./notification-preferences/preference-repository.ts";
 export * from "./notifications/weekly-digest.ts";
 export * from "./notifications/weekly-digest-repository.ts";
+export * from "./feed/rss.ts";
+export * from "./metrics/metrics.ts";

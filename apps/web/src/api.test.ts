@@ -342,6 +342,7 @@ test("every API call carries the Bearer token (and it cannot be overridden)", as
   await client.listTags();
   await client.registerDomain("a.com.br");
   await client.getCalendar();
+  await client.getEventsRss();
   await client.exportDomains("csv");
   await client.importDomains("domain\na.com.br", "text/csv");
   await client.listApiTokens();

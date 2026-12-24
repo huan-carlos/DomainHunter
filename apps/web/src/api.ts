@@ -194,6 +194,8 @@ export interface DomainApiClient {
   clearNotifications(): Promise<{ cleared: number }>;
   /** iCalendar export (`GET /calendar.ics`), optionally for a single domain. */
   getCalendar(domainId?: string): Promise<string>;
+  /** Feed RSS (`GET /events.rss`), opcionalmente de um domínio. */
+  getEventsRss(domainId?: string): Promise<string>;
   /** `POST /domains/import` with a raw CSV or JSON body. */
   importDomains(body: string, contentType: "text/csv" | "application/json"): Promise<{ results: ImportResultDto[] }>;
   /** `GET /domains/export` as raw text. */
@@ -413,6 +415,18 @@ export function createApiClient(options: ApiClientOptions): DomainApiClient {
       let res: Response;
       try {
         res = await doFetch(`${base}/calendar.ics${query}`);
+      } catch (error) {
+        throw new ApiError(0, error instanceof Error ? error.message : "network error", "network_error");
+      }
+      const text = await res.text();
+      if (!res.ok) throw new ApiError(res.status, `request failed with status ${res.status}`);
+      return text;
+    },
+    async getEventsRss(domainId?: string) {
+      const query = domainId != null ? `?domain=${encodeURIComponent(domainId)}` : "";
+      let res: Response;
+      try {
+        res = await doFetch(`${base}/events.rss${query}`);
       } catch (error) {
         throw new ApiError(0, error instanceof Error ? error.message : "network error", "network_error");
       }

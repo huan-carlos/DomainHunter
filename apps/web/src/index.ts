@@ -441,6 +441,28 @@ export function createWebApp(options: WebAppOptions): WebApp {
           return;
         }
 
+        if (method === "GET" && path === "/events.rss") {
+          const domainId = url.searchParams.get("domain");
+          try {
+            const feed = await options.api.getEventsRss(
+              domainId != null && domainId !== "" ? domainId : undefined,
+            );
+            res.writeHead(200, {
+              "content-type": "application/rss+xml; charset=utf-8",
+              connection: "close",
+            });
+            res.end(feed);
+          } catch (error) {
+            const status = error instanceof ApiError && error.status === 404 ? 404 : 502;
+            sendHtml(
+              res,
+              status,
+              renderErrorPage("Feed indisponível", "Não foi possível gerar o feed de eventos."),
+            );
+          }
+          return;
+        }
+
         if (method === "GET" && path === "/notifications") {
           const notice = url.searchParams.get("notice");
           try {

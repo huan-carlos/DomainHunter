@@ -7,6 +7,8 @@ import {
   migrate,
   SqliteApiTokenRepository,
   SqliteDomainEventRepository,
+  SqliteEventFeedRepository,
+  SqliteMetricsRepository,
   SqliteDomainSnapshotRepository,
   SqliteDomainWatchRepository,
   SqliteNotificationPreferenceRepository,
@@ -83,6 +85,12 @@ export function createDefaultApp(options?: {
     stats: new SqliteStatsRepository(db),
     preferences: new SqliteNotificationPreferenceRepository(db),
     activeChannels: () => activeChannelsFromEnv(process.env),
+    eventFeed: new SqliteEventFeedRepository(db),
+    metrics: new SqliteMetricsRepository(db),
+    ...(process.env.DOMAINHUNTER_PUBLIC_URL != null && process.env.DOMAINHUNTER_PUBLIC_URL !== ""
+      ? { publicUrl: process.env.DOMAINHUNTER_PUBLIC_URL }
+      : {}),
+    version: process.env.DOMAINHUNTER_VERSION ?? "0.1.0",
     digests: new SqliteWeeklyDigestRepository(db),
     digestEmailConfigured: () => digestEmailConfigured(process.env),
     providers: {

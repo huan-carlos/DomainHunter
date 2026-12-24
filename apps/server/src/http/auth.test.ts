@@ -168,6 +168,19 @@ describe("authentication", () => {
     } finally { await h.close(); }
   });
 
+  it("/events.rss and /metrics exigem Bearer, aceitam leitura e ignoram token na query", async () => {
+    const h = await start();
+    try {
+      const read = await createToken(h, "read");
+      for (const path of ["/events.rss", "/metrics"]) {
+        assert.equal((await call(h, "GET", path)).status, 401, path);
+        assert.equal((await call(h, "GET", `${path}?token=${read.token}`)).status, 401, path);
+        assert.equal((await call(h, "GET", path, read.token)).status, 200, path);
+        assert.equal((await call(h, "POST", path, read.token, {})).status, 403, path);
+      }
+    } finally { await h.close(); }
+  });
+
   it("read scope allows GET/HEAD only; write scope allows mutations", async () => {
     const h = await start();
     try {

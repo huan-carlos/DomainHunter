@@ -157,6 +157,9 @@ function makeApi(overrides: Partial<DomainApiClient> = {}): DomainApiClient {
     async getCalendar(domainId?: string) {
       return `BEGIN:VCALENDAR\r\nX-TEST:${domainId ?? "all"}\r\nEND:VCALENDAR\r\n`;
     },
+    async getEventsRss(domainId?: string) {
+      return `<?xml version="1.0"?><rss><!-- ${domainId ?? "all"} --></rss>`;
+    },
     async importDomains(body) {
       const lines = body.split("\n").slice(1).filter((l) => l.trim() !== "");
       return {
@@ -1138,6 +1141,40 @@ describe("calendar export route", () => {
     try {
       const res = await fetch(`http://127.0.0.1:${port}/calendar.ics`);
       assert.equal(res.status, 502);
+    } finally {
+      await close();
+    }
+  });
+});
+
+describe("events.rss route", () => {
+  it("proxies the RSS feed and requires a session", async () => {
+    const { port, close } = await startApp(makeApi(), { authPassword: "s3" });
+    try {
+      const anon = await fetch(`http://127.0.0.1:${port}/events.rss`, { redirect: "manual" });
+      assert.equal(anon.status, 303);
+      const login = await fetch(`http://127.0.0.1:${port}/login`, {
+        method: "POST",
+        redirect: "manual",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: "password=s3",
+      });
+      const cookie = (login.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+      const res = await fetch(`http://127.0.0.1:${port}/events.rss?domain=watch-1`, { headers: { cookie } });
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get("content-type"), "application/rss+xml; charset=utf-8");
+      assert.match(await res.text(), /watch-1/);
+    } finally {
+      await close();
+    }
+  });
+
+  it("returns 502 when the API fails", async () => {
+    const { port, close } = await startApp(
+      makeApi({ async getEventsRss() { throw new Error("down"); } }),
+    );
+    try {
+      assert.equal((await fetch(`http://127.0.0.1:${port}/events.rss`)).status, 502);
     } finally {
       await close();
     }
