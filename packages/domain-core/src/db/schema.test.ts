@@ -24,6 +24,7 @@ describe("schema", () => {
     assert.ok(names.has("weekly_digests"));
     assert.ok(names.has("digest_requests"));
     assert.ok(names.has("dns_snapshots"));
+    assert.ok(names.has("ssl_snapshots"));
   });
 
   it("creates the required indexes", () => {
@@ -47,6 +48,6 @@ describe("schema", () => {
     const tables = db
       .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
       .all() as { name: string }[];
-    assert.equal(tables.length, 14);
+    assert.equal(tables.length, 15);
   });
 });

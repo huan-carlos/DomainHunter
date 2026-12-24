@@ -169,6 +169,29 @@ export const MIGRATIONS: readonly Migration[] = [
         ON dns_snapshots(domain_watch_id, observed_at)`);
     },
   },
+  {
+    version: 11,
+    name: "ssl_snapshots",
+    up: (db) => {
+      // fingerprint NULL = "sem certificado" (domínio sem HTTPS).
+      db.exec(`CREATE TABLE IF NOT EXISTS ssl_snapshots (
+  id TEXT PRIMARY KEY,
+  domain_watch_id TEXT NOT NULL REFERENCES domain_watches(id) ON DELETE CASCADE,
+  fingerprint TEXT,
+  issuer TEXT,
+  subject TEXT,
+  sans_json TEXT,
+  valid_from TEXT,
+  valid_to TEXT,
+  authorized INTEGER CHECK (authorized IN (0, 1)),
+  authorization_error TEXT,
+  observed_at TEXT NOT NULL,
+  created_at TEXT NOT NULL
+)`);
+      db.exec(`CREATE INDEX IF NOT EXISTS idx_ssl_snapshots_watch
+        ON ssl_snapshots(domain_watch_id, observed_at)`);
+    },
+  },
 ];
 
 function currentVersion(db: DatabaseSync): number {

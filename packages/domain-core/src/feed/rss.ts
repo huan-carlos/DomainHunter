@@ -32,6 +32,9 @@ export const RSS_EVENT_TITLES: Record<string, string> = {
   RELEASE_COMPETITIVE: "Liberação competitiva",
   RELEASE_CLOSED: "Liberação encerrada",
   DNS_CHANGED: "DNS alterado",
+  SSL_CHANGED: "Certificado SSL alterado",
+  SSL_EXPIRING: "Certificado SSL perto de expirar",
+  SSL_INVALID: "Certificado SSL inválido",
 };
 
 export interface FeedEvent {

@@ -3,6 +3,7 @@
  * contagens de eventos cobrem apenas os últimos 30 dias para manter a consulta barata.
  */
 import type { DatabaseSync } from "node:sqlite";
+import { sslState } from "../ssl/ssl-records.ts";
 
 const DAY_MS = 86_400_000;
 export const METRICS_EVENT_WINDOW_DAYS = 30;
@@ -27,6 +28,8 @@ export interface MetricsSnapshot {
   notificationsByStatus: Record<string, number>;
   jobsPending: number;
   eventsByType: Record<string, number>;
+  /** Certificados SSL (último instantâneo de cada domínio monitorado) por estado; zeros com o monitor desligado. */
+  sslCertificates: Record<string, number>;
 }
 
 export interface MetricsRepository {
@@ -63,6 +66,28 @@ export class SqliteMetricsRepository implements MetricsRepository {
     }
     const since = new Date(Date.parse(nowIso) - METRICS_EVENT_WINDOW_DAYS * DAY_MS).toISOString();
     const jobs = db.prepare("SELECT COUNT(*) AS n FROM scheduled_jobs WHERE status = 'PENDING'").get() as Row;
+    const ssl: Record<string, number> = { valid: 0, expiring: 0, invalid: 0, none: 0 };
+    const latestSsl = db
+      .prepare(
+        `SELECT s.fingerprint, s.valid_to, s.authorized FROM ssl_snapshots s
+         JOIN domain_watches w ON w.id = s.domain_watch_id
+         WHERE w.deleted_at IS NULL
+           AND s.rowid = (SELECT s2.rowid FROM ssl_snapshots s2 WHERE s2.domain_watch_id = s.domain_watch_id
+                          ORDER BY s2.observed_at DESC, s2.rowid DESC LIMIT 1)`,
+      )
+      .all() as Row[];
+    for (const r of latestSsl) {
+      const state = sslState(
+        r.fingerprint == null
+          ? null
+          : {
+              fingerprint: String(r.fingerprint), issuer: "", subject: "", sans: [], validFrom: "",
+              validTo: String(r.valid_to ?? ""), authorized: Number(r.authorized) === 1, authorizationError: null,
+            },
+        nowIso,
+      );
+      ssl[state] = (ssl[state] ?? 0) + 1;
+    }
     return {
       domainsByStatus: this.group(`SELECT status AS k, COUNT(*) AS n ${live} GROUP BY status`, STATUSES),
       domainsByPhase: this.group(`SELECT phase AS k, COUNT(*) AS n ${live} GROUP BY phase`, PHASES),
@@ -82,6 +107,7 @@ export class SqliteMetricsRepository implements MetricsRepository {
         [],
         since,
       ),
+      sslCertificates: ssl,
     };
   }
 }
@@ -121,6 +147,9 @@ export function renderPrometheus(snapshot: MetricsSnapshot, version: string): st
   family("domainhunter_events_total",
     `Eventos por tipo nos últimos ${METRICS_EVENT_WINDOW_DAYS} dias.`, "gauge",
     series("domainhunter_events_total", "type", snapshot.eventsByType));
+  family("domainhunter_ssl_certificates",
+    "Certificados SSL monitorados por estado (valid, expiring em até 30 dias, invalid, none).", "gauge",
+    series("domainhunter_ssl_certificates", "state", snapshot.sslCertificates));
   family("domainhunter_build_info", "Versão do DomainHunter (valor sempre 1).", "gauge",
     [`domainhunter_build_info{version="${escapeLabelValue(version)}"} 1`]);
   return `${out.join("\n")}\n`;

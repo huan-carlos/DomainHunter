@@ -22,6 +22,9 @@ const EVENT_LABELS: Record<string, string> = {
   DOMAIN_APPROACHING_EXPIRATION: "expiração se aproximando",
   DOMAIN_POST_EXPIRATION: "período pós-expiração",
   DNS_CHANGED: "registros DNS alterados",
+  SSL_CHANGED: "certificado SSL alterado",
+  SSL_EXPIRING: "certificado SSL perto de expirar",
+  SSL_INVALID: "certificado SSL não confiável",
 };
 
 function eventLabel(eventType: string): string {

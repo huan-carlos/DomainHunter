@@ -52,3 +52,6 @@ export * from "./notifications/weekly-digest.ts";
 export * from "./notifications/weekly-digest-repository.ts";
 export * from "./feed/rss.ts";
 export * from "./metrics/metrics.ts";
+export * from "./ssl/ssl-records.ts";
+export * from "./ssl/ssl-snapshot-repository.ts";
+export * from "./ssl/ssl-service.ts";

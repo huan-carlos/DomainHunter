@@ -21,7 +21,10 @@ export type DomainEventType =
   | "RELEASE_CANDIDATURE_OPEN"
   | "RELEASE_COMPETITIVE"
   | "RELEASE_CLOSED"
-  | "DNS_CHANGED";
+  | "DNS_CHANGED"
+  | "SSL_CHANGED"
+  | "SSL_EXPIRING"
+  | "SSL_INVALID";
 
 export type DomainEventSource =
   | "whois"
@@ -29,6 +32,7 @@ export type DomainEventSource =
   | "isavail"
   | "release_collector"
   | "dns"
+  | "ssl"
   | "system"
   | "user";
 

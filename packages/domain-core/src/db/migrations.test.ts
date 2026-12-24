@@ -145,6 +145,23 @@ describe("migrations", () => {
     }
   });
 
+  it("migration 11 creates ssl_snapshots in legacy and new databases", () => {
+    const legacy = createInMemoryDatabase();
+    legacy.exec(readFileSync(join(here, "schema.sql"), "utf8"));
+    runMigrations(legacy);
+    const fresh = createInMemoryDatabase();
+    runMigrations(fresh);
+    for (const db of [legacy, fresh]) {
+      assert.deepEqual(columns(db, "ssl_snapshots"), [
+        "id", "domain_watch_id", "fingerprint", "issuer", "subject", "sans_json", "valid_from", "valid_to",
+        "authorized", "authorization_error", "observed_at", "created_at",
+      ]);
+      const indexes = (db.prepare("PRAGMA index_list(ssl_snapshots)").all() as { name: string }[]).map((i) => i.name);
+      assert.ok(indexes.includes("idx_ssl_snapshots_watch"));
+      assert.equal((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version, 11);
+    }
+  });
+
   it("is idempotent when run twice", () => {
     const db = createInMemoryDatabase();
     runMigrations(db);

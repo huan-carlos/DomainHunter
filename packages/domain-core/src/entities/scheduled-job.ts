@@ -1,4 +1,4 @@
-export type ScheduledJobKind = "INITIAL" | "CADASTRAL" | "ISAVAIL" | "RELEASE_SCAN" | "DNS";
+export type ScheduledJobKind = "INITIAL" | "CADASTRAL" | "ISAVAIL" | "RELEASE_SCAN" | "DNS" | "SSL";
 
 export type ScheduledJobStatus = "PENDING" | "RUNNING" | "SUCCEEDED" | "FAILED" | "SKIPPED";
 
