@@ -19,6 +19,7 @@
  *   GET  /domains/:id        — detail (state, dates, monitoring)
  *   GET  /domains/:id/timeline — audit event timeline (RF-017, AC10)
  *   GET  /domains/:id/changes — alterações observadas entre consultas WHOIS/RDAP
+ *   GET  /domains/:id/dns    — DNS atual e histórico de mudanças (monitoramento opt-in)
  *   POST /domains/:id/check  — manual immediate check (enqueue job, RF-027)
  *   PATCH /domains/:id       — pause/resume monitoring (RF-022), tags and notes
  *   DELETE /domains/:id      — stop/remove monitoring (RF-023)
@@ -62,6 +63,8 @@ import {
   type StatsRepository,
   type DomainSnapshotRepository,
   observedChanges,
+  dnsHistory,
+  type DnsSnapshotRepository,
   type TagRepository,
   type WeeklyDigestRepository,
   normalizeNotes,
@@ -97,6 +100,10 @@ export interface DomainAppDeps {
   tags?: TagRepository;
   /** Instantâneos WHOIS/RDAP (`GET /domains/:id/changes`). */
   snapshots?: DomainSnapshotRepository;
+  /** Instantâneos de DNS (`GET /domains/:id/dns`). */
+  dnsSnapshots?: DnsSnapshotRepository;
+  /** Configuração do monitoramento de DNS (padrão: desligado, 24 h). */
+  dnsMonitor?: () => { enabled: boolean; intervalHours: number };
   /** Aggregated dashboard statistics (`GET /stats`). */
   stats?: StatsRepository;
   /** Pedidos de envio do resumo semanal (`POST /digest/send`); o worker envia. */
@@ -793,6 +800,37 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
     sendJson(res, 200, { domainId: id, changes: observedChanges(stored, limit) });
   }
 
+  /** DNS atual e histórico de mudanças; `enabled` informa se o monitoramento está ligado. */
+  function handleGetDns(id: string, url: URL, res: ServerResponse): void {
+    const watch = deps.watches.findById(id);
+    if (!watch) {
+      sendJson(res, 404, { error: "not_found", id });
+      return;
+    }
+    let limit = 20;
+    const rawLimit = url.searchParams.get("limit");
+    if (rawLimit != null) {
+      if (!/^\d+$/.test(rawLimit) || Number(rawLimit) < 1 || Number(rawLimit) > 50) {
+        sendJson(res, 400, {
+          error: "invalid_limit",
+          message: "limit deve ser um inteiro de 1 a 50",
+        });
+        return;
+      }
+      limit = Number(rawLimit);
+    }
+    const config = deps.dnsMonitor?.() ?? { enabled: false, intervalHours: 24 };
+    const stored = deps.dnsSnapshots?.findByDomainWatchId(id) ?? [];
+    const current = stored[0];
+    sendJson(res, 200, {
+      domainId: id,
+      enabled: config.enabled,
+      intervalHours: config.intervalHours,
+      current: current != null ? { observedAt: current.observedAt, records: current.records } : null,
+      history: dnsHistory(stored, limit),
+    });
+  }
+
   /** Dashboard notifications for a domain (RF-020, LEX-27). */
   function handleGetNotifications(id: string, _req: IncomingMessage, res: ServerResponse): void {
     const watch = deps.watches.findById(id);
@@ -1100,6 +1138,12 @@ export function createDomainApp(deps: DomainAppDeps): DomainApp {
         const changesMatch = path.match(/^\/domains\/([^/]+)\/changes$/);
         if (method === "GET" && changesMatch) {
           handleGetChanges(decodeURIComponent(changesMatch[1] ?? ""), url, res);
+          return;
+        }
+
+        const dnsMatch = path.match(/^\/domains\/([^/]+)\/dns$/);
+        if (method === "GET" && dnsMatch) {
+          handleGetDns(decodeURIComponent(dnsMatch[1] ?? ""), url, res);
           return;
         }
 

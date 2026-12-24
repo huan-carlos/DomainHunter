@@ -5,6 +5,7 @@ import { createServer, type Server } from "node:http";
 import {
   createInMemoryDatabase,
   migrate,
+  SqliteDnsSnapshotRepository,
   SqliteDomainEventRepository,
   SqliteDomainSnapshotRepository,
   SqliteEventFeedRepository,
@@ -875,6 +876,69 @@ describe("GET /domains/:id/changes", () => {
       const res = await getJson(port, `/domains/${created.body.id}/changes`);
       assert.equal(res.status, 200);
       assert.deepEqual(res.body.changes, []);
+    } finally {
+      await close();
+    }
+  });
+});
+
+describe("GET /domains/:id/dns", () => {
+  function depsWithDns(enabled: boolean) {
+    const db = createInMemoryDatabase();
+    migrate(db);
+    const dnsSnapshots = new SqliteDnsSnapshotRepository(db);
+    const deps = makeDeps({
+      watches: new SqliteDomainWatchRepository(db),
+      events: new SqliteDomainEventRepository(db),
+      jobs: new SqliteScheduledJobRepository(db),
+      dnsSnapshots,
+      dnsMonitor: () => ({ enabled, intervalHours: 12 }),
+    });
+    return { deps, dnsSnapshots };
+  }
+  const rec = (a: string[]) => ({ A: a, AAAA: [], MX: [], NS: ["a.ns"], TXT: [], CNAME: [] });
+
+  it("desligado e sem dados: enabled=false, current=null, histórico vazio; 404 para desconhecido", async () => {
+    const { deps } = depsWithDns(false);
+    const { port, close } = await startApp(deps);
+    try {
+      const created = await postJson(port, "/domains", { domain: "domainhunter.com.br" });
+      const { status, body } = await getJson(port, `/domains/${created.body.id}/dns`);
+      assert.equal(status, 200);
+      assert.equal(body.enabled, false);
+      assert.equal(body.current, null);
+      assert.deepEqual(body.history, []);
+      assert.equal((await getJson(port, "/domains/nao-existe/dns")).status, 404);
+    } finally {
+      await close();
+    }
+  });
+
+  it("devolve o instantâneo atual e o histórico (mais novo primeiro), respeita limit de 1 a 50", async () => {
+    const { deps, dnsSnapshots } = depsWithDns(true);
+    const { port, close } = await startApp(deps);
+    try {
+      const created = await postJson(port, "/domains", { domain: "domainhunter.com.br" });
+      const id = created.body.id as string;
+      dnsSnapshots.record(id, rec(["1.1.1.1"]), "2030-01-01T00:00:00.000Z");
+      dnsSnapshots.record(id, rec(["2.2.2.2"]), "2030-01-02T00:00:00.000Z");
+      dnsSnapshots.record(id, rec(["3.3.3.3"]), "2030-01-03T00:00:00.000Z");
+      const all = await getJson(port, `/domains/${id}/dns`);
+      assert.equal(all.body.enabled, true);
+      assert.equal(all.body.intervalHours, 12);
+      assert.deepEqual(all.body.current.records.A, ["3.3.3.3"]);
+      assert.equal(all.body.current.observedAt, "2030-01-03T00:00:00.000Z");
+      assert.deepEqual(all.body.history.map((h: any) => [h.observedAt, h.changes[0].tipo, h.changes[0].adicionados]), [
+        ["2030-01-03T00:00:00.000Z", "A", ["3.3.3.3"]],
+        ["2030-01-02T00:00:00.000Z", "A", ["2.2.2.2"]],
+      ]);
+      assert.equal((await getJson(port, `/domains/${id}/dns?limit=1`)).body.history.length, 1);
+      assert.equal((await getJson(port, `/domains/${id}/dns?limit=50`)).status, 200);
+      for (const bad of ["0", "51", "abc", "-1", "1.5"]) {
+        const res = await getJson(port, `/domains/${id}/dns?limit=${bad}`);
+        assert.equal(res.status, 400, bad);
+        assert.equal(res.body.error, "invalid_limit");
+      }
     } finally {
       await close();
     }
