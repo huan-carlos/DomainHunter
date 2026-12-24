@@ -192,6 +192,19 @@ export const MIGRATIONS: readonly Migration[] = [
         ON ssl_snapshots(domain_watch_id, observed_at)`);
     },
   },
+  {
+    version: 12,
+    name: "app_settings",
+    up: (db) => {
+      // Sobrescritas de configuração feitas na tela. Nunca guarda segredos
+      // (a camada de aplicação só aceita chaves do registro, sem segredos).
+      db.exec(`CREATE TABLE IF NOT EXISTS app_settings (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+)`);
+    },
+  },
 ];
 
 function currentVersion(db: DatabaseSync): number {
